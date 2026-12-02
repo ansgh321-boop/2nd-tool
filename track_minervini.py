@@ -77,6 +77,7 @@ def screen_minervini(sp500_df: pd.DataFrame) -> pd.DataFrame:
         low_52w = float(low.iloc[-252:].min())
         rs_score = float(rs_ranks.get(ticker, 0))
 
+        # 미너비니 트렌드 템플릿 8가지 조건
         cond1 = (c_now > m150) and (c_now > m200)
         cond2 = m150 > m200
         cond3 = m200 > m200_1m_ago
@@ -88,6 +89,7 @@ def screen_minervini(sp500_df: pd.DataFrame) -> pd.DataFrame:
 
         trend_template_ok = all([cond1, cond2, cond3, cond4, cond5, cond6, cond7, cond8])
 
+        # VCP(변동성 축소) 징후 체크
         daily_range_pct = ((high - low) / close) * 100
         range_10d = float(daily_range_pct.iloc[-10:].mean())
         range_prev20d = float(daily_range_pct.iloc[-30:-10].mean())
@@ -98,16 +100,20 @@ def screen_minervini(sp500_df: pd.DataFrame) -> pd.DataFrame:
 
         if trend_template_ok and vcp_contraction:
             status = "최우선 후보 (트렌드 + VCP 수축)"
+            priority = 1
         elif trend_template_ok:
             status = "트렌드 충족 (2단계 상승추세)"
+            priority = 2
         else:
             status = ""
+            priority = 9
 
         pct_from_high = ((c_now - high_52w) / high_52w) * 100
         pct_from_low = ((c_now - low_52w) / low_52w) * 100
         change_pct = ((c_now - c_prev) / c_prev) * 100
 
         results.append({
+            "Priority": priority,
             "Date": latest_date,
             "Ticker": ticker,
             "Name": name_map.get(ticker, ""),
@@ -125,7 +131,9 @@ def screen_minervini(sp500_df: pd.DataFrame) -> pd.DataFrame:
         })
 
     df = pd.DataFrame(results)
-    return df.sort_values(by=["Status", "RS_Rank"], ascending=[False, False]).reset_index(drop=True)
+    # 1순위(최우선 후보) 먼저 정렬 후, 각 그룹 내에서 RS_Rank(상대강도) 높은 순 정렬
+    df = df.sort_values(by=["Priority", "RS_Rank"], ascending=[True, False]).reset_index(drop=True)
+    return df.drop(columns=["Priority"])
 
 
 def main():
@@ -140,10 +148,22 @@ def main():
         else datetime.now().strftime("%Y-%m-%d")
     )
 
-    candidates_df = result_df[result_df["Status"] != ""].copy()
-    candidates_df.to_csv(f"data_minervini/candidates_{trade_date}.csv", index=False, encoding="utf-8-sig")
-    candidates_df.to_csv("data_minervini/latest_candidates.csv", index=False, encoding="utf-8-sig")
-    print(f"저장 완료: 후보 {len(candidates_df)}개")
+    # 조건 충족 종목 중 최우선 후보 위주 상위 10개만 추출
+    top10_df = result_df[result_df["Status"] != ""].head(10).copy()
+
+    top10_df.to_csv(f"data_minervini/top10_{trade_date}.csv", index=False, encoding="utf-8-sig")
+    top10_df.to_csv("data_minervini/latest_candidates.csv", index=False, encoding="utf-8-sig")
+
+    print(f"\n저장 완료: 최우선 후보 상위 {len(top10_df)}개 추출")
+    if not top10_df.empty:
+        cols = [
+            "Ticker", "Sector", "Status", "Close",
+            "RS_Rank", "From_52W_High(%)", "From_52W_Low(%)"
+        ]
+        print("\n[미너비니 최우선 후보 TOP 10]")
+        print(top10_df[cols].to_string(index=False))
+    else:
+        print("\n오늘 조건을 충족한 종목이 없습니다.")
 
 
 if __name__ == "__main__":
