@@ -1,0 +1,10 @@
+﻿Date,Ticker,Name,Sector,Status,Close,Low(손절참고),MA20(매도목표),MA50,Change(%),Disp20,Disp20_Threshold,Oversold_3D,MACD_Hist,MACD_Shrinking,Candle_OK
+2026-12-02,WSM,"Williams-Sonoma, Inc.",Consumer Discretionary,관심 (3일 과매도 + MACD 축소),197.62,197.13,236.07,240.48,-1.05,83.72,90.0,True,-5.0058,True,False
+2026-12-02,INTU,Intuit,Information Technology,관심 (3일 과매도 + MACD 축소),272.96,269.79,311.6,310.93,-0.28,87.6,90.0,True,-5.4794,True,False
+2026-12-02,COIN,Coinbase,Financials,관찰 (3일 과매도 유지),108.82,106.82,119.32,152.71,-0.7,91.21,95.0,True,0.956,False,False
+2026-12-02,ELV,Elevance Health,Health Care,매수 후보 (전 조건 충족),380.54,376.51,409.78,412.08,1.03,92.86,95.0,True,-3.8596,True,True
+2026-12-02,DVA,DaVita,Health Care,매수 후보 (전 조건 충족),161.6,158.73,172.03,177.61,0.8,93.94,95.0,True,-0.6299,True,True
+2026-12-02,WST,West Pharmaceutical Services,Health Care,매수 후보 (전 조건 충족),373.24,368.91,396.5,388.3,0.96,94.13,95.0,True,-5.1455,True,True
+2026-12-02,MDT,Medtronic,Health Care,매수 후보 (전 조건 충족),94.11,93.55,99.91,95.06,1.08,94.2,95.0,True,-1.2233,True,True
+2026-12-02,CI,Cigna,Health Care,매수 후보 (전 조건 충족),270.33,267.93,285.78,286.83,1.07,94.59,95.0,True,-2.2166,True,True
+2026-12-02,VEEV,Veeva Systems,Health Care,매수 후보 (전 조건 충족),271.0,266.59,286.32,293.7,1.99,94.65,95.0,True,-2.1583,True,True
