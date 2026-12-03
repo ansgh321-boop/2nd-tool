@@ -1,1 +1,78 @@
+import os
+import sys
+import smtplib
+import requests
+import pandas as pd
+from email.mime.multipart import MIMEMultipart
+from email.mime.text import MIMEText
+from email.mime.base import MIMEBase
+from email import encoders
 
+
+def send_notifications(strategy_name: str, csv_path: str):
+    if not os.path.exists(csv_path):
+        print(f"파일이 없습니다: {csv_path}")
+        return
+
+    df = pd.read_csv(csv_path)
+    trade_date = df["Date"].iloc[0] if not df.empty and "Date" in df.columns else "오늘"
+
+    # 1. 텔레그램 메시지 본문 구성
+    if df.empty:
+        tg_msg = f"📊 [{strategy_name}] ({trade_date})\n조건을 충족한 종목이 없습니다."
+    else:
+        lines = [f"📊 [{strategy_name}] ({trade_date}) - 총 {len(df)}종목\n"]
+        for _, row in df.head(15).iterrows():
+            ticker = row.get("Ticker", "")
+            close = row.get("Close", "")
+            status = row.get("Status", "")
+            if "Disp20" in df.columns:
+                extra = f"이격도:{row.get('Disp20')}% | 목표:{row.get('MA20(매도목표)')}"
+            else:
+                extra = f"RS:{row.get('RS_Rank')} | 고점대비:{row.get('From_52W_High(%)')}%"
+            lines.append(f"• {ticker} (${close}) - {status}\n  └ {extra}")
+        tg_msg = "\n".join(lines)
+
+    # 텔레그램 발송
+    tg_token = os.environ.get("TELEGRAM_TOKEN")
+    tg_chat_id = os.environ.get("TELEGRAM_CHAT_ID")
+    if tg_token and tg_chat_id:
+        url = f"https://api.telegram.org/bot{tg_token}/sendMessage"
+        resp = requests.post(url, json={"chat_id": tg_chat_id, "text": tg_msg}, timeout=15)
+        print(f"텔레그램 발송 상태: {resp.status_code}")
+
+    # 2. 이메일(Gmail) 발송
+    email_addr = os.environ.get("EMAIL_ADDRESS")
+    email_pass = os.environ.get("EMAIL_PASSWORD")
+    if email_addr and email_pass:
+        msg = MIMEMultipart()
+        msg["From"] = email_addr
+        msg["To"] = email_addr
+        msg["Subject"] = f"[S&P 500 알림] {strategy_name} ({trade_date})"
+
+        if df.empty:
+            html_body = f"<h3>[{strategy_name}] ({trade_date})</h3><p>조건을 충족한 종목이 없습니다.</p>"
+        else:
+            html_table = df.to_html(index=False, border=1, justify="center")
+            html_body = f"""
+            <h3>[{strategy_name}] ({trade_date}) 추천 종목 ({len(df)}개)</h3>
+            {html_table}
+            <p style="color:gray;font-size:12px;">* 상세 원본 CSV 파일이 첨부되어 있습니다.</p>
+            """
+        msg.attach(MIMEText(html_body, "html"))
+
+        with open(csv_path, "rb") as f:
+            part = MIMEBase("application", "octet-stream")
+            part.set_payload(f.read())
+        encoders.encode_base64(part)
+        part.add_header("Content-Disposition", f"attachment; filename={os.path.basename(csv_path)}")
+        msg.attach(part)
+
+        with smtplib.SMTP_SSL("smtp.gmail.com", 465) as server:
+            server.login(email_addr, email_pass)
+            server.send_message(msg)
+        print("이메일 발송 완료")
+
+
+if __name__ == "__main__":
+    send_notifications(sys.argv[1], sys.argv[2])
