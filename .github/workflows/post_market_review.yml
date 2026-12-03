@@ -27,7 +27,7 @@ jobs:
       - name: Run post-market review and email
         env:
           EMAIL_USER: ${{ secrets.EMAIL_ADDRESS }}
-          EMAIL_PASS: ${{ secrets.EMAIL_PASS }}
+          EMAIL_PASS: ${{ secrets.EMAIL_PASSWORD }}
           EMAIL_TO: ${{ secrets.EMAIL_TO }}
           GITHUB_EVENT_NAME: ${{ github.event_name }}
         run: python post_market_review.py
