@@ -241,7 +241,7 @@ def build_html_report(results, market, trade_date):
 def send_email(subject, html_body):
     sender = os.environ["EMAIL_USER"]
     password = os.environ["EMAIL_PASS"]
-    recipient = os.getenv("EMAIL_TO", sender)
+    recipient = recipient = (os.getenv("EMAIL_TO") or "").strip() or sender
 
     msg = MIMEMultipart("alternative")
     msg["Subject"] = subject
