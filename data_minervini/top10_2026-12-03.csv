@@ -1,0 +1,11 @@
+﻿Date,Ticker,Name,Sector,Status,Close,Change(%),RS_Rank,From_52W_High(%),From_52W_Low(%),MA50,MA150,MA200,VCP_Sign
+2026-12-03,RVTY,Revvity,Health Care,최우선 후보 (트렌드 + VCP 수축),155.86,-0.52,98.8,-9.25,92.1,154.58,126.16,117.23,True
+2026-12-03,ALLE,Allegion,Industrials,최우선 후보 (트렌드 + VCP 수축),192.74,0.5,97.8,-1.37,55.38,174.17,154.12,152.17,True
+2026-12-03,FDS,FactSet,Financials,최우선 후보 (트렌드 + VCP 수축),324.19,-1.61,86.4,-6.51,78.31,308.04,272.85,258.14,True
+2026-12-03,MAS,Masco,Industrials,최우선 후보 (트렌드 + VCP 수축),87.01,0.74,85.6,-0.84,51.56,77.65,74.26,71.9,True
+2026-12-03,MRNA,Moderna,Health Care,트렌드 충족 (2단계 상승추세),245.96,-2.66,100.0,-12.41,927.83,219.57,126.82,108.07,False
+2026-12-03,CRL,Charles River Laboratories,Health Care,트렌드 충족 (2단계 상승추세),359.54,-0.83,99.8,-5.29,145.92,326.69,260.65,237.87,False
+2026-12-03,OKTA,"Okta, Inc.",Information Technology,트렌드 충족 (2단계 상승추세),232.17,10.38,99.6,-5.23,270.52,203.02,156.95,136.63,False
+2026-12-03,PANW,Palo Alto Networks,Information Technology,트렌드 충족 (2단계 상승추세),461.91,14.17,99.4,-2.61,230.95,369.31,332.75,290.36,False
+2026-12-03,CRWD,CrowdStrike,Information Technology,트렌드 충족 (2단계 상승추세),271.62,13.53,99.0,-5.36,217.02,244.26,207.19,181.19,False
+2026-12-03,REGN,Regeneron Pharmaceuticals,Health Care,트렌드 충족 (2단계 상승추세),1001.37,0.28,98.6,-1.22,69.66,859.66,758.81,757.71,False
