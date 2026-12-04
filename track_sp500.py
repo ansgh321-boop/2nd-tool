@@ -30,6 +30,7 @@ MIDSMALL_TOP10_SET = set(MIDSMALL_TOP10)
 TARGET_COUNT = 5     # 매일 선별할 최대 추천 종목 수
 SMALL_MID_N = 500    # 중소형주 상위 1~500위
 CHUNK_SIZE = 100
+OUTPUT_DIR = "data_disparity"  # 배달 워크플로우(run_disparity.yml)와 경로 통일
 
 
 def fetch_wiki_table(url: str, min_rows: int) -> pd.DataFrame:
@@ -188,7 +189,7 @@ def analyze_stock(row, t_df: pd.DataFrame, latest_date: str) -> dict | None:
 
 
 def main():
-    os.makedirs("data_disparity", exist_ok=True)
+    os.makedirs(OUTPUT_DIR, exist_ok=True)
     universe_df = get_combined_universe()
     total_stocks = len(universe_df)
 
@@ -218,7 +219,7 @@ def main():
         if data is None or data.empty:
             continue
 
-        latest_date = data.index[-1].strftime("%Y-%m-%d")
+        latest_date = data.index.max().strftime("%Y-%m-%d")
         is_multi = isinstance(data.columns, pd.MultiIndex)
 
         for row in chunk_df.itertuples(index=False):
@@ -295,10 +296,10 @@ def main():
                 f"   · 현재가: ${item['Close(1차_50%)']} (등락률 {item['Change(%)']}%) | 20일 이격도: {item['Disp20']} (기준 {item['Disp20_Limit']} 이하) | MACD: {item['MACD_Hist']}"
             )
 
-    out_df.to_csv("data_disparity/latest_candidates.csv", index=False, encoding="utf-8-sig")
+    out_df.to_csv(f"{OUTPUT_DIR}/latest_candidates.csv", index=False, encoding="utf-8-sig")
 
     summary_text = "\n".join(lines)
-    with open("data_disparity/daily_report_summary.txt", "w", encoding="utf-8") as f:
+    with open(f"{OUTPUT_DIR}/daily_report_summary.txt", "w", encoding="utf-8") as f:
         f.write(summary_text)
 
     print(summary_text)
