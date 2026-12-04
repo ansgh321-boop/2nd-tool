@@ -21,14 +21,26 @@ def send_notifications(strategy_name: str, csv_path: str):
     if df.empty:
         tg_msg = f"📊 [{strategy_name}] ({trade_date})\n조건을 충족한 종목이 없습니다."
     else:
-        lines = [f"📊 [{strategy_name}] ({trade_date}) - 총 {len(df)}종목\n"]
-        for _, row in df.head(15).iterrows():
+        has_confirmed = (
+            "Status" in df.columns
+            and df["Status"].astype(str).str.contains("매수 후보").any()
+        )
+        if "Disp20" in df.columns and not has_confirmed:
+            header = f"📊 [{strategy_name}] ({trade_date}) - 매수 후보 0개 (핵심 TOP 과매도 근접 순)"
+            show_df = df.head(10)
+        else:
+            header = f"📊 [{strategy_name}] ({trade_date}) - 총 {len(df)}종목"
+            show_df = df.head(15)
+
+        lines = [header + "\n"]
+        for _, row in show_df.iterrows():
             ticker = row.get("Ticker", "")
             close = row.get("Close", row.get("Close(1차_50%)", ""))
             status = row.get("Status", "")
             if "Disp20" in df.columns:
                 target = row.get("MA20(매도목표)", row.get("1차익절(20일선/+2%↑)", ""))
-                extra = f"이격도:{row.get('Disp20')}% | 목표:{target}"
+                stop = row.get("전량손절(총시드-10%)", row.get("Low(손절참고)", ""))
+                extra = f"이격도:{row.get('Disp20')}% | 익절:${target} | 손절:${stop}"
             else:
                 extra = f"RS:{row.get('RS_Rank')} | 고점대비:{row.get('From_52W_High(%)')}%"
             lines.append(f"• {ticker} (${close}) - {status}\n  └ {extra}")
