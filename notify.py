@@ -24,10 +24,11 @@ def send_notifications(strategy_name: str, csv_path: str):
         lines = [f"📊 [{strategy_name}] ({trade_date}) - 총 {len(df)}종목\n"]
         for _, row in df.head(15).iterrows():
             ticker = row.get("Ticker", "")
-            close = row.get("Close", "")
+            close = row.get("Close", row.get("Close(1차_50%)", ""))
             status = row.get("Status", "")
             if "Disp20" in df.columns:
-                extra = f"이격도:{row.get('Disp20')}% | 목표:{row.get('MA20(매도목표)')}"
+                target = row.get("MA20(매도목표)", row.get("1차익절(20일선/+2%↑)", ""))
+                extra = f"이격도:{row.get('Disp20')}% | 목표:{target}"
             else:
                 extra = f"RS:{row.get('RS_Rank')} | 고점대비:{row.get('From_52W_High(%)')}%"
             lines.append(f"• {ticker} (${close}) - {status}\n  └ {extra}")
