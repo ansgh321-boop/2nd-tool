@@ -17,7 +17,7 @@ def should_run_now():
     """서머타임 자동 대응: schedule 실행 시 미국 동부 16시(장 마감 직후)에만 실행"""
     event_name = os.getenv("GITHUB_EVENT_NAME", "manual")
     now_et = datetime.datetime.now(ET_TZ)
-    if event_name == "schedule" and now_et.hour != 16:
+    if event_name == "schedule" and now_et.hour not in (16, 17, 18):
         print(f"현재 ET {now_et.strftime('%H:%M')} - 장 마감 시간(16시)이 아니므로 건너뜁니다.")
         return False
     return True
