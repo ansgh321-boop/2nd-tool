@@ -1,2 +1,2 @@
 ﻿Date,Universe,Ticker,Name,Sector,Priority,Status,Close(1차_50%),2차매수(-5%_25%),3차매수(-10%_25%),전량손절(총시드-10%),1차익절(20일선/+2%↑),5일선(잔여추세),Change(%),Disp20,Disp20_Limit,MACD_Hist
-2026-12-04,S&P 500,WSM,"Williams-Sonoma, Inc.",Consumer Discretionary,일반,매수 후보 (전 조건 충족),193.32,183.65,173.99,167.15,228.66,196.94,0.19,84.54,85.0,-4.4687
+2026-12-07,러셀/중소형 TOP500,RH,RH,Consumer Discretionary,일반,매수 후보 (전 조건 충족),96.55,91.72,86.9,83.48,114.14,99.84,-1.35,84.59,85.0,-1.6371
