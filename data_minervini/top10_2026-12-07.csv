@@ -1,0 +1,11 @@
+﻿Date,Ticker,Name,Sector,Status,Close,Change(%),RS_Rank,From_52W_High(%),From_52W_Low(%),MA50,MA150,MA200,VCP_Sign
+2026-12-07,MRNA,Moderna,Health Care,최우선 후보 (트렌드 + VCP 수축),250.38,-1.17,100.0,-10.83,886.54,221.77,129.56,110.09,True
+2026-12-07,CRL,Charles River Laboratories,Health Care,최우선 후보 (트렌드 + VCP 수축),346.71,-4.62,99.6,-8.67,137.15,329.15,263.13,239.75,True
+2026-12-07,RVTY,Revvity,Health Care,최우선 후보 (트렌드 + VCP 수축),157.58,0.03,98.2,-8.25,94.22,154.85,127.11,117.8,True
+2026-12-07,GPN,Global Payments,Financials,최우선 후보 (트렌드 + VCP 수축),94.01,-0.59,98.0,-8.65,54.74,88.61,82.18,79.24,True
+2026-12-07,MTD,Mettler Toledo,Health Care,최우선 후보 (트렌드 + VCP 수축),1717.22,0.35,97.8,-4.95,67.85,1655.73,1409.5,1376.6,True
+2026-12-07,ALLE,Allegion,Industrials,최우선 후보 (트렌드 + VCP 수축),192.04,-0.17,97.6,-1.77,54.81,175.72,154.91,152.49,True
+2026-12-07,PTC,PTC Inc.,Information Technology,최우선 후보 (트렌드 + VCP 수축),196.54,0.02,96.0,-0.27,81.15,189.66,153.53,151.8,True
+2026-12-07,TGT,Target Corporation,Consumer Staples,최우선 후보 (트렌드 + VCP 수축),177.96,0.63,95.8,-1.6,102.7,159.46,146.27,139.23,True
+2026-12-07,LH,Labcorp,Health Care,최우선 후보 (트렌드 + VCP 수축),383.49,0.43,95.6,-1.25,57.99,346.04,308.54,298.35,True
+2026-12-07,VLTO,Veralto,Industrials,최우선 후보 (트렌드 + VCP 수축),120.04,-0.24,93.6,-1.61,50.42,109.03,97.28,95.49,True

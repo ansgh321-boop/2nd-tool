@@ -1,11 +1,11 @@
 ﻿Date,Ticker,Name,Sector,Status,Close,Change(%),RS_Rank,From_52W_High(%),From_52W_Low(%),MA50,MA150,MA200,VCP_Sign
-2026-12-04,RVTY,Revvity,Health Care,최우선 후보 (트렌드 + VCP 수축),157.53,1.07,98.6,-8.27,94.16,154.72,126.63,117.51,True
-2026-12-04,FDS,FactSet,Financials,최우선 후보 (트렌드 + VCP 수축),332.06,2.43,90.4,-4.24,82.64,309.28,273.57,258.83,True
-2026-12-04,MRNA,Moderna,Health Care,트렌드 충족 (2단계 상승추세),253.34,3.0,100.0,-9.78,925.67,220.74,128.2,109.09,False
-2026-12-04,OKTA,"Okta, Inc.",Information Technology,트렌드 충족 (2단계 상승추세),228.41,-1.62,99.8,-6.77,264.52,203.45,157.96,137.36,False
-2026-12-04,CRL,Charles River Laboratories,Health Care,트렌드 충족 (2단계 상승추세),363.49,1.1,99.6,-4.25,148.63,328.07,261.97,238.86,False
-2026-12-04,PANW,Palo Alto Networks,Information Technology,트렌드 충족 (2단계 상승추세),466.61,1.02,99.4,-1.62,234.32,370.84,334.65,291.94,False
-2026-12-04,REGN,Regeneron Pharmaceuticals,Health Care,트렌드 충족 (2단계 상승추세),1018.84,1.74,99.2,-0.38,72.62,864.14,760.95,758.91,False
-2026-12-04,CRWD,CrowdStrike,Information Technology,트렌드 충족 (2단계 상승추세),267.31,-1.59,98.8,-6.86,211.99,244.42,208.21,182.0,False
-2026-12-04,BIIB,Biogen,Health Care,트렌드 충족 (2단계 상승추세),301.54,-2.18,98.4,-2.99,88.04,245.93,218.85,210.32,False
-2026-12-04,ALLE,Allegion,Industrials,트렌드 충족 (2단계 상승추세),192.37,-0.19,98.0,-1.61,55.08,174.97,154.5,152.34,False
+2026-12-07,MRNA,Moderna,Health Care,최우선 후보 (트렌드 + VCP 수축),250.38,-1.17,100.0,-10.83,886.54,221.77,129.56,110.09,True
+2026-12-07,CRL,Charles River Laboratories,Health Care,최우선 후보 (트렌드 + VCP 수축),346.71,-4.62,99.6,-8.67,137.15,329.15,263.13,239.75,True
+2026-12-07,RVTY,Revvity,Health Care,최우선 후보 (트렌드 + VCP 수축),157.58,0.03,98.2,-8.25,94.22,154.85,127.11,117.8,True
+2026-12-07,GPN,Global Payments,Financials,최우선 후보 (트렌드 + VCP 수축),94.01,-0.59,98.0,-8.65,54.74,88.61,82.18,79.24,True
+2026-12-07,MTD,Mettler Toledo,Health Care,최우선 후보 (트렌드 + VCP 수축),1717.22,0.35,97.8,-4.95,67.85,1655.73,1409.5,1376.6,True
+2026-12-07,ALLE,Allegion,Industrials,최우선 후보 (트렌드 + VCP 수축),192.04,-0.17,97.6,-1.77,54.81,175.72,154.91,152.49,True
+2026-12-07,PTC,PTC Inc.,Information Technology,최우선 후보 (트렌드 + VCP 수축),196.54,0.02,96.0,-0.27,81.15,189.66,153.53,151.8,True
+2026-12-07,TGT,Target Corporation,Consumer Staples,최우선 후보 (트렌드 + VCP 수축),177.96,0.63,95.8,-1.6,102.7,159.46,146.27,139.23,True
+2026-12-07,LH,Labcorp,Health Care,최우선 후보 (트렌드 + VCP 수축),383.49,0.43,95.6,-1.25,57.99,346.04,308.54,298.35,True
+2026-12-07,VLTO,Veralto,Industrials,최우선 후보 (트렌드 + VCP 수축),120.04,-0.24,93.6,-1.61,50.42,109.03,97.28,95.49,True
