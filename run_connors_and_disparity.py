@@ -89,6 +89,11 @@ def calc_wilder_rsi2_and_loc(close: pd.Series, target_rsi: float = 5.0):
 
 
 def screen_connors_sp500_top5(min_dollar_vol: float = 50_000_000) -> pd.DataFrame:
+    try:
+        yf.set_tz_cache_location("/tmp/yf_tz_cache")
+    except Exception:
+        pass
+
     sp500_df = get_sp500_constituents()
     tickers = sp500_df["Ticker"].tolist()
     meta_map = sp500_df.set_index("Ticker")[["Name", "Sector"]].to_dict("index")
@@ -120,7 +125,6 @@ def screen_connors_sp500_top5(min_dollar_vol: float = 50_000_000) -> pd.DataFram
             volume = df["Volume"].astype(float) if "Volume" in df.columns else pd.Series(index=close.index, dtype=float)
 
             last_close = float(close.iloc[-1])
-            prev_close = float(close.iloc[-2])
             ma5 = float(close.rolling(5).mean().iloc[-1])
             ma200 = float(close.rolling(200).mean().iloc[-1])
 
@@ -200,72 +204,6 @@ def merge_connors_and_disparity(connors_top5: pd.DataFrame, disparity_df: pd.Dat
 
 
 def send_email_with_csv(subject: str, body_text: str, attachment_path: str):
-    sender = os.environ.get("GMAIL_SENDER")
-    app_password = os.environ.get("GMAIL_APP_PASSWORD")
-    receiver = os.environ.get("GMAIL_RECEIVER", sender)
-
-    if not sender or not app_password:
-        raise ValueError("환경변수 GMAIL_SENDER 또는 GMAIL_APP_PASSWORD가 설정되지 않았습니다.")
-
-    msg = MIMEMultipart()
-    msg["From"] = sender
-    msg["To"] = receiver
-    msg["Subject"] = subject
-    msg.attach(MIMEText(body_text, "plain", "utf-8"))
-
-    if attachment_path and os.path.exists(attachment_path):
-        with open(attachment_path, "rb") as f:
-            part = MIMEBase("application", "octet-stream")
-            part.set_payload(f.read())
-        encoders.encode_base64(part)
-        part.add_header("Content-Disposition", f'attachment; filename="{os.path.basename(attachment_path)}"')
-        msg.attach(part)
-
-    with smtplib.SMTP_SSL("smtp.gmail.com", 465) as server:
-        server.login(sender, app_password)
-        server.send_message(msg)
-    print(f"[SUCCESS] 자동 메일 발송 완료: {subject} -> {receiver}")
-
-
-def run_pipeline(existing_disparity_df: pd.DataFrame | None = None):
-    os.makedirs(DATA_DIR, exist_ok=True)
-    run_date_kst = datetime.now(KST).strftime("%Y-%m-%d")
-
-    connors_top5 = screen_connors_sp500_top5()
-
-    if existing_disparity_df is None and os.path.exists(CSV_PATH):
-        prev_df = pd.read_csv(CSV_PATH)
-        if "Strategy" in prev_df.columns:
-            existing_disparity_df = prev_df[prev_df["Strategy"] == "Disparity_MACD"].copy()
-        else:
-            existing_disparity_df = prev_df.copy()
-
-    combined_df = merge_connors_and_disparity(connors_top5, existing_disparity_df)
-    combined_df.to_csv(CSV_PATH, index=False, encoding="utf-8-sig")
-
-    connors_part = combined_df[combined_df["Strategy"] == "Connors_RSI2"] if "Strategy" in combined_df.columns else pd.DataFrame()
-    disp_part = combined_df[combined_df["Strategy"] == "Disparity_MACD"] if "Strategy" in combined_df.columns else pd.DataFrame()
-
-    connors_md = connors_part.to_markdown(index=False) if not connors_part.empty else "조건 충족 종목 없음"
-    disp_md = disp_part.to_markdown(index=False) if not disp_part.empty else "조건 충족 종목 없음"
-
-    report_text = (
-        f"### [1-A. 코너스 RSI(2) TOP 5 — S&P 500 전용] ({run_date_kst})\n"
-        "- 원칙: 종가 > 200일선 / RSI(2) < 5 우선 / 5거래일 내 어닝 제외 / LOC 역산 상한가 / 5일선 전량 익절 / -7% 또는 7거래일 손절\n\n"
-        f"{connors_md}\n\n"
-        f"### [1-B. 이격도+MACD 반등 TOP 5 — 코너스 중복 제외] ({run_date_kst})\n"
-        "- 원칙: 50일선 제외 / 20일 이격도 과매도 + MACD 음수 축소 / 비대칭 3분할(50:25:25) / 총 시드 -10% 손절 / 20일선(+2%↑) 절반 익절 + 잔여 5일선 추종\n\n"
-        f"{disp_md}\n\n"
-        "* 상세 원본 CSV 파일이 첨부되어 있습니다."
-    )
-
-    with open(SUMMARY_PATH, "w", encoding="utf-8") as f:
-        f.write(report_text)
-
-    subject = f"[S&P 500 알림] 1. 이격도+MACD 반등 ({run_date_kst})"
-    send_email_with_csv(subject=subject, body_text=report_text, attachment_path=CSV_PATH)
-    return combined_df
-
-
-if __name__ == "__main__":
-    run_pipeline()
+    sender = os.environ.get("EMAIL_ADDRESS") or os.environ.get("GMAIL_SENDER")
+    app_password = os.environ.get("EMAIL_PASSWORD") or os.environ.get("GMAIL_APP_PASSWORD")
+    receiver = os.environ.get("
