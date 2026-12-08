@@ -215,8 +215,42 @@ def send_email_with_csv(subject: str, body_text: str, attachment_path: str):
     msg.attach(MIMEText(body_text, "plain", "utf-8"))
 
     if attachment_path and os.path.exists(attachment_path):
+        filename = os.path.basename(attachment_path)
         with open(attachment_path, "rb") as f:
             part = MIMEBase("application", "octet-stream")
             part.set_payload(f.read())
         encoders.encode_base64(part)
-        part.add_header("Content-Disposition", f'attachment; filename="{os.path.basename
+        part.add_header("Content-Disposition", "attachment", filename=filename)
+        msg.attach(part)
+
+    with smtplib.SMTP_SSL("smtp.gmail.com", 465) as server:
+        server.login(sender, app_password)
+        server.send_message(msg)
+    print(f"[SUCCESS] 자동 메일 발송 완료: {subject} -> {receiver}")
+
+
+def run_pipeline(existing_disparity_df: pd.DataFrame | None = None):
+    os.makedirs(DATA_DIR, exist_ok=True)
+    run_date_kst = datetime.now(KST).strftime("%Y-%m-%d")
+
+    connors_top5 = screen_connors_sp500_top5()
+
+    if existing_disparity_df is None and os.path.exists(CSV_PATH):
+        prev_df = pd.read_csv(CSV_PATH)
+        if "Strategy" in prev_df.columns:
+            existing_disparity_df = prev_df[prev_df["Strategy"] == "Disparity_MACD"].copy()
+        else:
+            existing_disparity_df = prev_df.copy()
+
+    combined_df = merge_connors_and_disparity(connors_top5, existing_disparity_df)
+    combined_df.to_csv(CSV_PATH, index=False, encoding="utf-8-sig")
+
+    connors_part = combined_df[combined_df["Strategy"] == "Connors_RSI2"] if "Strategy" in combined_df.columns else pd.DataFrame()
+    disp_part = combined_df[combined_df["Strategy"] == "Disparity_MACD"] if "Strategy" in combined_df.columns else pd.DataFrame()
+
+    connors_md = connors_part.to_markdown(index=False) if not connors_part.empty else "조건 충족 종목 없음"
+    disp_md = disp_part.to_markdown(index=False) if not disp_part.empty else "조건 충족 종목 없음"
+
+    report_text = (
+        f"### [1-A. 코너스 RSI(2) TOP 5 — S&P 500 전용] ({run_date_kst})\n"
+        "- 원칙: 종가 > 200일선 / RSI(2) < 5 우선 / 5거래일 내 어닝 제외 / LOC 역산 상
