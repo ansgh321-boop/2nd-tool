@@ -253,4 +253,4 @@ def run_pipeline(existing_disparity_df: pd.DataFrame | None = None):
 
     report_text = (
         f"### [1-A. 코너스 RSI(2) TOP 5 — S&P 500 전용] ({run_date_kst})\n"
-        "- 원칙: 종가 > 200일선 / RSI(2) < 5 우선 / 5거래일 내 어닝 제외 / LOC 역산 상
+        "- 원칙: 종가 > 200일선 / RSI(2) < 5 우선 / 5거래일 내 어닝 제외 / LOC 역산 상"
