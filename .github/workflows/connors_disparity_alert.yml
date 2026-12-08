@@ -22,7 +22,7 @@ jobs:
           pip install --upgrade pip
           pip install pandas numpy yfinance requests lxml html5lib beautifulsoup4 tabulate
 
-- name: Run Connors + Disparity screening and send email
+      - name: Run Connors + Disparity screening and send email
         env:
           EMAIL_ADDRESS: ${{ secrets.EMAIL_ADDRESS }}
           EMAIL_PASSWORD: ${{ secrets.EMAIL_PASSWORD }}
