@@ -3,9 +3,9 @@ import pandas as pd
 import yfinance as yf
 import FinanceDataReader as fdr
 
-MA_WINDOW = 25          # 25일 이동평균선
-TOP_N = 600             # 코스피 시가총액 상위 600개
-TARGET_COUNT = 10       # 항상 추려서 발송할 상위 종목 수 (5 → 10 변경)
+MA_WINDOW = 25              # 25일 이동평균선
+MIN_AVG_VALUE_EOK = 10.0    # 최소 20일 평균 거래대금 기준 (단위: 억 원)
+TARGET_COUNT = 10           # 항상 추려서 발송할 상위 종목 수
 CHUNK_SIZE = 50
 OUTPUT_DIR = "data_kospi"
 
@@ -17,8 +17,8 @@ HIGH_VOL_KEYWORDS = [
 ]
 
 
-def get_kospi_top_universe(top_n: int = TOP_N) -> pd.DataFrame:
-    """코스피 시가총액 상위 600개 보통주 목록과 업종(Sector)을 불러옵니다."""
+def get_kospi_all_universe() -> pd.DataFrame:
+    """코스피 보통주 전 종목 목록과 업종(Sector)을 불러옵니다."""
     krx = fdr.StockListing("KOSPI")
     krx["Code"] = krx["Code"].astype(str).str.zfill(6)
 
@@ -27,8 +27,6 @@ def get_kospi_top_universe(top_n: int = TOP_N) -> pd.DataFrame:
 
     if "Marcap" in krx.columns:
         krx = krx.sort_values(by="Marcap", ascending=False)
-
-    top_df = krx.head(top_n).copy()
 
     # 업종(Sector) 정보 보강 (KRX-DESC에 상세 업종 포함)
     sector_map = {}
@@ -40,22 +38,22 @@ def get_kospi_top_universe(top_n: int = TOP_N) -> pd.DataFrame:
     except Exception:
         pass
 
-    fallback_col = "Sector" if "Sector" in top_df.columns else ("Dept" if "Dept" in top_df.columns else None)
+    fallback_col = "Sector" if "Sector" in krx.columns else ("Dept" if "Dept" in krx.columns else None)
     sectors = []
-    for row in top_df.itertuples(index=False):
+    for row in krx.itertuples(index=False):
         sec = sector_map.get(row.Code, "")
         if not sec and fallback_col:
             sec = getattr(row, fallback_col, "기타")
         sectors.append(str(sec).strip() if pd.notna(sec) and str(sec).strip() else "기타")
 
     result = pd.DataFrame({
-        "Code": top_df["Code"].values,
-        "Ticker": (top_df["Code"] + ".KS").values,
-        "Name": top_df["Name"].astype(str).str.strip().values,
+        "Code": krx["Code"].values,
+        "Ticker": (krx["Code"] + ".KS").values,
+        "Name": krx["Name"].astype(str).str.strip().values,
         "Sector": sectors,
     }).reset_index(drop=True)
 
-    print(f"코스피 시총 상위 스캔 대상 로드 완료: 총 {len(result)}개")
+    print(f"코스피 보통주 전 종목 스캔 대상 로드 완료: 총 {len(result)}개")
     return result
 
 
@@ -71,6 +69,14 @@ def analyze_stock(row, t_df: pd.DataFrame, latest_date: str) -> dict | None:
         return None
 
     close = t_df["Close"]
+    volume = t_df["Volume"]
+
+    # 거래대금 필터: 최근 20거래일 평균 거래대금(억 원)
+    trading_value_eok = (close * volume) / 1e8
+    avg_value_20d = float(trading_value_eok.rolling(window=20).mean().iloc[-1])
+    if pd.isna(avg_value_20d) or avg_value_20d < MIN_AVG_VALUE_EOK:
+        return None
+
     ma5 = close.rolling(window=5).mean()
     ma25 = close.rolling(window=MA_WINDOW).mean()
     disp25 = (close / ma25) * 100
@@ -164,12 +170,13 @@ def analyze_stock(row, t_df: pd.DataFrame, latest_date: str) -> dict | None:
         "Disp25_Limit": threshold,
         "Disp_Gap": round(disp_curr - threshold, 2),
         "MACD_Hist": round(hist_curr, 2),
+        "20일평균거래대금(억)": round(avg_value_20d, 1),
     }
 
 
 def main():
     os.makedirs(OUTPUT_DIR, exist_ok=True)
-    universe_df = get_kospi_top_universe(TOP_N)
+    universe_df = get_kospi_all_universe()
     total_stocks = len(universe_df)
 
     all_records = []
@@ -179,7 +186,7 @@ def main():
         end = min(start + CHUNK_SIZE, total_stocks)
         chunk_df = universe_df.iloc[start:end]
         tickers = chunk_df["Ticker"].tolist()
-        print(f"코스피 데이터 분석 중: {start + 1} ~ {end}번")
+        print(f"코스피 전 종목 데이터 분석 중: {start + 1} ~ {end}번")
 
         try:
             data = yf.download(
@@ -211,9 +218,10 @@ def main():
                         "High": data["High"][ticker],
                         "Low": data["Low"][ticker],
                         "Close": data["Close"][ticker],
+                        "Volume": data["Volume"][ticker],
                     }).dropna()
                 else:
-                    t_df = data[["Open", "High", "Low", "Close"]].dropna()
+                    t_df = data[["Open", "High", "Low", "Close", "Volume"]].dropna()
             except Exception:
                 continue
 
@@ -225,7 +233,7 @@ def main():
         "Date", "Code", "Name", "Sector", "Status",
         "Close(1차_50%)", "2차매수(-5%_25%)", "3차매수(-10%_25%)",
         "전량손절(총시드-10%)", "1차익절(25일선/+2%↑)", "5일선(잔여추세)",
-        "Change(%)", "Disp25", "Disp25_Limit", "MACD_Hist",
+        "Change(%)", "Disp25", "Disp25_Limit", "MACD_Hist", "20일평균거래대금(억)",
     ]
 
     # 우선순위(전조건충족 → 대기 → 관찰 → 초기과매도 → 근접) 및 이격도 깊은 순으로 상위 10개 추출
@@ -234,8 +242,8 @@ def main():
     confirmed_cnt = sum(1 for x in all_records if x["All_OK"])
 
     lines = [
-        f"=== [코스피 시총 상위 {total_stocks}] {latest_date} 25일 이격도 TOP {TARGET_COUNT} 리포트 ===",
-        "조건: 25일 이격도 고변동성 80 / 일반 85 이하 2일 연속 + MACD 음수 축소 + 하락 멈춤 캔들",
+        f"=== [코스피 전 종목 ({total_stocks}개 중 거래대금 {MIN_AVG_VALUE_EOK:.0f}억↑ {len(all_records)}개)] {latest_date} 25일 이격도 TOP {TARGET_COUNT} ===",
+        f"조건: 25일 이격도 고변동성 80 / 일반 85 이하 2일 연속 + MACD 음수 축소 + 하락 멈춤 캔들 (20일 평균 거래대금 {MIN_AVG_VALUE_EOK:.0f}억↑)",
         "비중/손절: 비대칭 3분할(50:25:25) / 총 시드 -10% 손절 / 25일선(+2%↑) 절반익절 + 5일선 홀딩",
         f"[스캔 결과: 전 조건 충족 {confirmed_cnt}개 / 우선순위 순 상위 {len(final_picks)}종목 선별]",
         "",
@@ -246,7 +254,7 @@ def main():
             f"{idx}. {item['Name']} ({item['Code']}) | [{item['Sector']}] | {item['Status']}\n"
             f"   · 현재가/1차(50%): {item['Close(1차_50%)']:,}원 ({item['Change(%)']}%) | 2차(-5%): {item['2차매수(-5%_25%)']:,}원 | 3차(-10%): {item['3차매수(-10%_25%)']:,}원\n"
             f"   · 손절: {item['전량손절(총시드-10%)']:,}원 | 1차익절(25일선): {item['1차익절(25일선/+2%↑)']:,}원 | 5일선: {item['5일선(잔여추세)']:,}원\n"
-            f"   · 25일 이격도: {item['Disp25']}% (기준 {item['Disp25_Limit']}) | MACD: {item['MACD_Hist']}"
+            f"   · 25일 이격도: {item['Disp25']}% (기준 {item['Disp25_Limit']}) | MACD: {item['MACD_Hist']} | 거래대금(20일평균): {item['20일평균거래대금(억)']}억"
         )
 
     out_df = pd.DataFrame(final_picks)[csv_cols] if final_picks else pd.DataFrame(columns=csv_cols)
