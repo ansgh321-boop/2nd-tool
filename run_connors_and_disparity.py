@@ -251,6 +251,29 @@ def run_pipeline(existing_disparity_df: pd.DataFrame | None = None):
     connors_md = connors_part.to_markdown(index=False) if not connors_part.empty else "조건 충족 종목 없음"
     disp_md = disp_part.to_markdown(index=False) if not disp_part.empty else "조건 충족 종목 없음"
 
-    report_text = (
-        f"### [1-A. 코너스 RSI(2) TOP 5 — S&P 500 전용] ({run_date_kst})\n"
-        "- 원칙: 종가 > 200일선 / RSI(2) < 5 우선 / 5거래일 내 어닝 제외 / LOC 역산 상"
+    report_text = "\n".join([
+        f"### [1-A. 코너스 RSI(2) TOP 5 — S&P 500 전용] ({run_date_kst})",
+        "- 원칙: 종가 > 200일선 / RSI(2) < 5 우선 / 5거래일 내 어닝 제외",
+        "- 청산/손절: LOC 역산 상한가 / 5일선 전량 익절 / -7% 또는 7거래일 손절",
+        "",
+        connors_md,
+        "",
+        f"### [1-B. 이격도+MACD 반등 TOP 5 — 코너스 중복 제외] ({run_date_kst})",
+        "- 원칙: 50일선 제외 / 20일 이격도 과매도 + MACD 음수 축소",
+        "- 진입/청산: 비대칭 3분할(50:25:25) / 총 시드 -10% 손절 / 20일선(+2%↑) 절반 익절 + 잔여 5일선 추종",
+        "",
+        disp_md,
+        "",
+        "* 상세 원본 CSV 파일이 첨부되어 있습니다.",
+    ])
+
+    with open(SUMMARY_PATH, "w", encoding="utf-8") as f:
+        f.write(report_text)
+
+    subject = f"[S&P 500 알림] 1. 이격도+MACD 반등 ({run_date_kst})"
+    send_email_with_csv(subject=subject, body_text=report_text, attachment_path=CSV_PATH)
+    return combined_df
+
+
+if __name__ == "__main__":
+    run_pipeline()
