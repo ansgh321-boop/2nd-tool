@@ -1,11 +1,11 @@
 ﻿Date,Ticker,Name,Sector,Status,Close,Change(%),RS_Rank,From_52W_High(%),From_52W_Low(%),MA50,MA150,MA200,VCP_Sign
-2026-12-07,MRNA,Moderna,Health Care,최우선 후보 (트렌드 + VCP 수축),258.39,1.99,100.0,-7.98,918.09,221.93,129.61,110.13,True
-2026-12-07,RVTY,Revvity,Health Care,최우선 후보 (트렌드 + VCP 수축),157.26,-0.17,98.2,-8.43,93.83,154.85,127.1,117.8,True
-2026-12-07,GPN,Global Payments,Financials,최우선 후보 (트렌드 + VCP 수축),93.75,-0.87,97.8,-8.9,54.31,88.61,82.18,79.24,True
-2026-12-07,MTD,Mettler Toledo,Health Care,최우선 후보 (트렌드 + VCP 수축),1703.96,-0.42,97.4,-5.68,66.56,1655.46,1409.41,1376.53,True
-2026-12-07,PTC,PTC Inc.,Information Technology,최우선 후보 (트렌드 + VCP 수축),196.12,-0.19,96.0,-0.49,80.76,189.65,153.53,151.79,True
-2026-12-07,MA,Mastercard,Financials,최우선 후보 (트렌드 + VCP 수축),674.55,0.97,91.4,-1.12,45.68,625.98,564.88,549.71,True
-2026-12-07,FDS,FactSet,Financials,최우선 후보 (트렌드 + VCP 수축),327.52,-1.37,90.2,-5.55,80.14,310.39,274.27,259.51,True
-2026-12-07,V,Visa Inc.,Financials,최우선 후보 (트렌드 + VCP 수축),433.56,0.6,89.8,-1.78,48.38,405.64,367.94,353.19,True
-2026-12-07,EXPD,Expeditors International,Industrials,최우선 후보 (트렌드 + VCP 수축),207.56,0.29,84.0,-0.87,61.65,194.97,179.77,170.75,True
-2026-12-07,AAPL,Apple Inc.,Information Technology,최우선 후보 (트렌드 + VCP 수축),349.46,1.04,78.4,-3.15,44.06,344.69,322.45,307.03,True
+2026-12-08,CRL,Charles River Laboratories,Health Care,최우선 후보 (트렌드 + VCP 수축),337.39,-1.92,99.4,-11.13,130.78,329.95,264.13,240.61,True
+2026-12-08,RVTY,Revvity,Health Care,최우선 후보 (트렌드 + VCP 수축),156.4,-0.55,98.2,-8.93,92.77,154.96,127.53,118.1,True
+2026-12-08,MTD,Mettler Toledo,Health Care,최우선 후보 (트렌드 + VCP 수축),1713.83,0.58,97.8,-5.13,67.52,1658.83,1412.16,1378.14,True
+2026-12-08,GPN,Global Payments,Financials,최우선 후보 (트렌드 + VCP 수축),93.4,-0.37,97.4,-9.24,53.74,88.78,82.34,79.31,True
+2026-12-08,TMO,Thermo Fisher Scientific,Health Care,최우선 후보 (트렌드 + VCP 수축),709.09,-0.04,96.6,-2.54,63.2,686.71,592.35,567.38,True
+2026-12-08,ALLE,Allegion,Industrials,최우선 후보 (트렌드 + VCP 수축),189.06,-0.75,96.4,-3.3,52.41,176.36,155.28,152.65,True
+2026-12-08,PTC,PTC Inc.,Information Technology,최우선 후보 (트렌드 + VCP 수축),196.78,0.34,96.0,-0.15,81.36,190.79,153.92,152.02,True
+2026-12-08,ABNB,Airbnb,Consumer Discretionary,최우선 후보 (트렌드 + VCP 수축),186.21,1.1,95.6,-5.89,61.18,173.59,160.29,153.58,True
+2026-12-08,VLTO,Veralto,Industrials,최우선 후보 (트렌드 + VCP 수축),118.31,-0.79,95.2,-3.02,48.25,109.46,97.48,95.62,True
+2026-12-08,LH,Labcorp,Health Care,최우선 후보 (트렌드 + VCP 수축),381.83,-0.65,94.6,-1.68,57.31,347.51,309.39,298.85,True
