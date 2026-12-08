@@ -1,0 +1,37 @@
+name: 3. KOSPI 25D Disparity Strategy
+
+on:
+  schedule:
+    # 평일 오전 8:00 KST (UTC 일~목 23:00)
+    - cron: "0 23 * * 0-4"
+    # 평일 오후 3:05 KST (UTC 월~금 06:05)
+    - cron: "5 6 * * 1-5"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt finance-datareader
+      - run: python track_kospi.py
+      - name: Send Telegram & Email
+        env:
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          EMAIL_ADDRESS: ${{ secrets.EMAIL_ADDRESS }}
+          EMAIL_PASSWORD: ${{ secrets.EMAIL_PASSWORD }}
+        run: python notify_kospi.py
+      - run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add data_kospi/
+          git diff --staged --quiet || git commit -m "Update KOSPI Disparity ($(date +'%Y-%m-%d'))"
+          git pull --rebase origin main
+          git push origin main
