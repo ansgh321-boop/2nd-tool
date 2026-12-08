@@ -128,11 +128,9 @@ def screen_connors_sp500_top5(min_dollar_vol: float = 50_000_000) -> pd.DataFram
             ma5 = float(close.rolling(5).mean().iloc[-1])
             ma200 = float(close.rolling(200).mean().iloc[-1])
 
-            # 1) 200일선 위 장기 상승 추세
             if last_close <= ma200:
                 continue
 
-            # 2) 20일 평균 거래대금 필터
             if not volume.empty and volume.tail(20).notna().all():
                 avg_dollar_vol_20 = float((close.tail(20) * volume.tail(20)).mean())
                 if avg_dollar_vol_20 < min_dollar_vol:
@@ -174,7 +172,6 @@ def screen_connors_sp500_top5(min_dollar_vol: float = 50_000_000) -> pd.DataFram
     if not pre_filtered:
         return pd.DataFrame()
 
-    # 우선순위 정렬 후 5일 이내 어닝 예정 종목 제외하면서 상위 5종목 확정
     pre_df = pd.DataFrame(pre_filtered).sort_values(
         by=["_tier", "RSI2", "Disp200(%)"], ascending=[True, True, False]
     )
@@ -206,4 +203,20 @@ def merge_connors_and_disparity(connors_top5: pd.DataFrame, disparity_df: pd.Dat
 def send_email_with_csv(subject: str, body_text: str, attachment_path: str):
     sender = os.environ.get("EMAIL_ADDRESS") or os.environ.get("GMAIL_SENDER")
     app_password = os.environ.get("EMAIL_PASSWORD") or os.environ.get("GMAIL_APP_PASSWORD")
-    receiver = os.environ.get("
+    receiver = os.environ.get("EMAIL_RECEIVER") or os.environ.get("GMAIL_RECEIVER") or sender
+
+    if not sender or not app_password:
+        raise ValueError("환경변수 EMAIL_ADDRESS 또는 EMAIL_PASSWORD가 설정되지 않았습니다.")
+
+    msg = MIMEMultipart()
+    msg["From"] = sender
+    msg["To"] = receiver
+    msg["Subject"] = subject
+    msg.attach(MIMEText(body_text, "plain", "utf-8"))
+
+    if attachment_path and os.path.exists(attachment_path):
+        with open(attachment_path, "rb") as f:
+            part = MIMEBase("application", "octet-stream")
+            part.set_payload(f.read())
+        encoders.encode_base64(part)
+        part.add_header("Content-Disposition", f'attachment; filename="{os.path.basename
