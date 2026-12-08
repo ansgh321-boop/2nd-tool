@@ -5,7 +5,7 @@ import FinanceDataReader as fdr
 
 MA_WINDOW = 25          # 25일 이동평균선
 TOP_N = 600             # 코스피 시가총액 상위 600개
-TARGET_COUNT = 5        # 매일 선별할 최대 추천 종목 수
+TARGET_COUNT = 10       # 항상 추려서 발송할 상위 종목 수 (5 → 10 변경)
 CHUNK_SIZE = 50
 OUTPUT_DIR = "data_kospi"
 
@@ -103,7 +103,7 @@ def analyze_stock(row, t_df: pd.DataFrame, latest_date: str) -> dict | None:
     l = float(t_df["Low"].iloc[-1])
     c = float(close.iloc[-1])
     prev_l = float(t_df["Low"].iloc[-2])
-    prev_c = float(close.iloc[-2])
+    prev_c = float(t_df["Close"].iloc[-2])
 
     candle_range = h - l
     lower_wick = min(o, c) - l
@@ -131,20 +131,26 @@ def analyze_stock(row, t_df: pd.DataFrame, latest_date: str) -> dict | None:
 
     if all_ok:
         status = "매수 후보 (전 조건 충족)"
+        priority_rank = 0
     elif oversold_2d and macd_shrinking:
         status = "대기 (2일 과매도 + MACD 축소, 캔들 대기)"
+        priority_rank = 1
     elif oversold_2d:
         status = "관찰 (2일 과매도 유지 중)"
+        priority_rank = 2
     elif disp_curr <= threshold:
         status = f"초기 과매도 (이격도 {threshold} 이하 진입)"
+        priority_rank = 3
     else:
-        status = "정상 추세 (과매도 아님)"
+        status = "과매도 근접"
+        priority_rank = 4
 
     return {
         "Date": latest_date,
         "Code": row.Code,
         "Name": row.Name,
         "Sector": row.Sector,
+        "Priority_Rank": priority_rank,
         "All_OK": all_ok,
         "Status": status,
         "Close(1차_50%)": buy1,
@@ -166,8 +172,7 @@ def main():
     universe_df = get_kospi_top_universe(TOP_N)
     total_stocks = len(universe_df)
 
-    confirmed_all = []
-    near_oversold = []
+    all_records = []
     latest_date = pd.Timestamp.now(tz="Asia/Seoul").strftime("%Y-%m-%d")
 
     for start in range(0, total_stocks, CHUNK_SIZE):
@@ -213,13 +218,8 @@ def main():
                 continue
 
             rec = analyze_stock(row, t_df, latest_date)
-            if not rec:
-                continue
-
-            if rec["All_OK"]:
-                confirmed_all.append(rec)
-            elif rec["Disp25"] <= rec["Disp25_Limit"] + 3.0:
-                near_oversold.append(rec)
+            if rec:
+                all_records.append(rec)
 
     csv_cols = [
         "Date", "Code", "Name", "Sector", "Status",
@@ -228,38 +228,30 @@ def main():
         "Change(%)", "Disp25", "Disp25_Limit", "MACD_Hist",
     ]
 
+    # 우선순위(전조건충족 → 대기 → 관찰 → 초기과매도 → 근접) 및 이격도 깊은 순으로 상위 10개 추출
+    sorted_all = sorted(all_records, key=lambda x: (x["Priority_Rank"], x["Disp_Gap"]))
+    final_picks = sorted_all[:TARGET_COUNT]
+    confirmed_cnt = sum(1 for x in all_records if x["All_OK"])
+
     lines = [
-        f"=== [코스피 시총 상위 {total_stocks}] {latest_date} 25일 이격도 추천 리포트 ===",
+        f"=== [코스피 시총 상위 {total_stocks}] {latest_date} 25일 이격도 TOP {TARGET_COUNT} 리포트 ===",
         "조건: 25일 이격도 고변동성 80 / 일반 85 이하 2일 연속 + MACD 음수 축소 + 하락 멈춤 캔들",
         "비중/손절: 비대칭 3분할(50:25:25) / 총 시드 -10% 손절 / 25일선(+2%↑) 절반익절 + 5일선 홀딩",
+        f"[스캔 결과: 전 조건 충족 {confirmed_cnt}개 / 우선순위 순 상위 {len(final_picks)}종목 선별]",
         "",
     ]
 
-    if confirmed_all:
-        confirmed_sorted = sorted(confirmed_all, key=lambda x: x["Disp_Gap"])
-        final_picks = confirmed_sorted[:TARGET_COUNT]
-        out_df = pd.DataFrame(final_picks)[csv_cols]
+    for idx, item in enumerate(final_picks, 1):
+        lines.append(
+            f"{idx}. {item['Name']} ({item['Code']}) | [{item['Sector']}] | {item['Status']}\n"
+            f"   · 현재가/1차(50%): {item['Close(1차_50%)']:,}원 ({item['Change(%)']}%) | 2차(-5%): {item['2차매수(-5%_25%)']:,}원 | 3차(-10%): {item['3차매수(-10%_25%)']:,}원\n"
+            f"   · 손절: {item['전량손절(총시드-10%)']:,}원 | 1차익절(25일선): {item['1차익절(25일선/+2%↑)']:,}원 | 5일선: {item['5일선(잔여추세)']:,}원\n"
+            f"   · 25일 이격도: {item['Disp25']}% (기준 {item['Disp25_Limit']}) | MACD: {item['MACD_Hist']}"
+        )
 
-        lines.append(f"[스캔 결과: 총 {len(confirmed_all)}개 조건 충족 → 최우선 {len(final_picks)}종목 선별]\n")
-        for idx, item in enumerate(final_picks, 1):
-            lines.append(
-                f"{idx}. {item['Name']} ({item['Code']}) | [{item['Sector']}]\n"
-                f"   · 종가/1차(50%): {item['Close(1차_50%)']:,}원 | 2차(-5%, 25%): {item['2차매수(-5%_25%)']:,}원 | 3차(-10%, 25%): {item['3차매수(-10%_25%)']:,}원\n"
-                f"   · 전량손절: {item['전량손절(총시드-10%)']:,}원 | 1차익절(25일선): {item['1차익절(25일선/+2%↑)']:,}원 | 5일선: {item['5일선(잔여추세)']:,}원\n"
-                f"   · 25일 이격도: {item['Disp25']}% (기준 {item['Disp25_Limit']} 이하) | 등락률: {item['Change(%)']}%"
-            )
-    else:
-        near_sorted = sorted(near_oversold, key=lambda x: x["Disp_Gap"])[:10]
-        out_df = pd.DataFrame(near_sorted)[csv_cols] if near_sorted else pd.DataFrame(columns=csv_cols)
-        lines.append("[스캔 결과: 오늘 전 조건(①+②+③)을 충족한 코스피 종목이 0개입니다]")
-        lines.append("→ 대체 안내: 25일 이격도 과매도 근접 상위 종목\n")
-        for idx, item in enumerate(near_sorted, 1):
-            lines.append(
-                f"{idx}. {item['Name']} ({item['Code']}) | {item['Status']}\n"
-                f"   · 현재가: {item['Close(1차_50%)']:,}원 ({item['Change(%)']}%) | 25일 이격도: {item['Disp25']}% (기준 {item['Disp25_Limit']}) | MACD: {item['MACD_Hist']}"
-            )
-
+    out_df = pd.DataFrame(final_picks)[csv_cols] if final_picks else pd.DataFrame(columns=csv_cols)
     out_df.to_csv(f"{OUTPUT_DIR}/latest_candidates.csv", index=False, encoding="utf-8-sig")
+
     summary_text = "\n".join(lines)
     with open(f"{OUTPUT_DIR}/daily_report_summary.txt", "w", encoding="utf-8") as f:
         f.write(summary_text)
