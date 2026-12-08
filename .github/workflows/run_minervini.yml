@@ -21,6 +21,7 @@ jobs:
     steps:
       - name: Check timezone window (Auto DST for intraday slots)
         id: window_check
+        shell: bash
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             echo "should_run=true" >> "$GITHUB_OUTPUT"
@@ -28,19 +29,17 @@ jobs:
             exit 0
           fi
 
-          # 기존 마감 후 배치(UTC 21:35)는 실행 + 알림 발송
           if [ "$(date -u +%H:%M)" = "21:35" ]; then
             echo "should_run=true" >> "$GITHUB_OUTPUT"
             echo "send_notify=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
-          # 미국 동부시간(ET) 기준으로 09:20 ~ 15:20 사이 20분/50분 슬롯만 허용 (서머타임 자동 반영, CSV만 갱신)
           et_hm=$(TZ="America/New_York" date +%H:%M)
           et_min=$(TZ="America/New_York" date +%M)
           echo "Current America/New_York time: $et_hm"
 
-          if [[ "$et_hm" >= "09:20" && "$et_hm" <= "15:20" ]] && { [ "$et_min" = "20" ] || [ "$et_min" = "50" ]; }; then
+          if [[ "$et_hm" > "09:19" && "$et_hm" < "15:21" && ( "$et_min" == "20" || "$et_min" == "50" ) ]]; then
             echo "should_run=true" >> "$GITHUB_OUTPUT"
             echo "send_notify=false" >> "$GITHUB_OUTPUT"
           else
