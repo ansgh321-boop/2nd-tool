@@ -1,11 +1,11 @@
 ﻿Date,Ticker,Name,Sector,Status,Close,Change(%),RS_Rank,From_52W_High(%),From_52W_Low(%),MA50,MA150,MA200,VCP_Sign
-2026-12-08,RVTY,Revvity,Health Care,최우선 후보 (트렌드 + VCP 수축),155.67,-1.01,98.0,-9.36,91.87,154.94,127.53,118.09,True
-2026-12-08,MTD,Mettler Toledo,Health Care,최우선 후보 (트렌드 + VCP 수축),1712.55,0.5,97.6,-5.21,67.4,1658.81,1412.15,1378.13,True
-2026-12-08,GPN,Global Payments,Financials,최우선 후보 (트렌드 + VCP 수축),92.35,-1.49,97.2,-10.26,52.01,88.76,82.34,79.3,True
-2026-12-08,ALLE,Allegion,Industrials,최우선 후보 (트렌드 + VCP 수축),188.21,-1.19,96.2,-3.73,51.73,176.35,155.28,152.64,True
+2026-12-08,RVTY,Revvity,Health Care,최우선 후보 (트렌드 + VCP 수축),155.45,-1.15,98.0,-9.49,91.59,154.94,127.53,118.09,True
+2026-12-08,MTD,Mettler Toledo,Health Care,최우선 후보 (트렌드 + VCP 수축),1712.16,0.48,97.6,-5.23,67.36,1658.8,1412.14,1378.13,True
+2026-12-08,GPN,Global Payments,Financials,최우선 후보 (트렌드 + VCP 수축),92.37,-1.47,97.2,-10.24,52.04,88.76,82.34,79.3,True
+2026-12-08,ALLE,Allegion,Industrials,최우선 후보 (트렌드 + VCP 수축),188.25,-1.17,96.2,-3.71,51.76,176.35,155.28,152.64,True
 2026-12-08,PTC,PTC Inc.,Information Technology,최우선 후보 (트렌드 + VCP 수축),196.96,0.43,96.0,-0.1,81.53,190.79,153.93,152.02,True
-2026-12-08,VLTO,Veralto,Industrials,최우선 후보 (트렌드 + VCP 수축),118.47,-0.65,95.4,-2.89,48.45,109.46,97.48,95.62,True
-2026-12-08,LH,Labcorp,Health Care,최우선 후보 (트렌드 + VCP 수축),382.35,-0.52,94.8,-1.54,57.52,347.52,309.39,298.85,True
-2026-12-08,ABNB,Airbnb,Consumer Discretionary,최우선 후보 (트렌드 + VCP 수축),184.25,0.04,94.6,-6.88,59.48,173.55,160.28,153.57,True
-2026-12-08,SWK,Stanley Black & Decker,Industrials,최우선 후보 (트렌드 + VCP 수축),107.73,-2.01,94.0,-11.51,68.3,102.06,92.5,87.43,True
-2026-12-08,PLTR,Palantir Technologies,Information Technology,최우선 후보 (트렌드 + VCP 수축),183.94,3.59,93.8,-13.62,72.92,181.39,159.63,156.1,True
+2026-12-08,VLTO,Veralto,Industrials,최우선 후보 (트렌드 + VCP 수축),118.4,-0.71,95.4,-2.95,48.36,109.46,97.48,95.62,True
+2026-12-08,LH,Labcorp,Health Care,최우선 후보 (트렌드 + VCP 수축),382.68,-0.43,94.8,-1.45,57.66,347.53,309.39,298.85,True
+2026-12-08,ABNB,Airbnb,Consumer Discretionary,최우선 후보 (트렌드 + VCP 수축),184.2,0.01,94.6,-6.91,59.44,173.55,160.28,153.57,True
+2026-12-08,A,Agilent Technologies,Health Care,최우선 후보 (트렌드 + VCP 수축),185.12,0.09,93.8,-2.05,71.44,175.47,150.5,141.74,True
+2026-12-08,SWK,Stanley Black & Decker,Industrials,최우선 후보 (트렌드 + VCP 수축),107.55,-2.17,93.6,-11.66,68.02,102.06,92.5,87.43,True
