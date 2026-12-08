@@ -17,7 +17,7 @@ def should_run_now():
     """서머타임 자동 대응: schedule 실행 시 미국 동부 16시(장 마감 직후)에만 실행"""
     event_name = os.getenv("GITHUB_EVENT_NAME", "manual")
     now_et = datetime.datetime.now(ET_TZ)
-    if event_name == "schedule" and now_et.hour not in (16, 17, 18):
+    if event_name == "schedule" and now_et.hour != 16:
         print(f"현재 ET {now_et.strftime('%H:%M')} - 장 마감 시간(16시)이 아니므로 건너뜁니다.")
         return False
     return True
@@ -33,12 +33,10 @@ def load_candidates(csv_path):
     except UnicodeDecodeError:
         df = pd.read_csv(csv_path, encoding="cp949")
 
-    # 티커 컬럼 자동 탐색
     ticker_col = next(
         (c for c in df.columns if c.strip().lower() in ["ticker", "symbol", "티커", "종목코드"]),
         df.columns[0],
     )
-    # 상태/등급 컬럼 자동 탐색
     status_col = next(
         (c for c in df.columns if c.strip().lower() in ["status", "grade", "stage", "상태", "등급"]),
         None,
@@ -53,30 +51,97 @@ def load_candidates(csv_path):
         is_priority = ("최우선" in status) or ("VCP" in status.upper())
         candidates.append({"ticker": ticker, "status": status, "is_priority": is_priority})
 
-    # 최우선 후보를 앞으로 정렬 후 상위 10개 검토
     candidates.sort(key=lambda x: not x["is_priority"])
     return candidates[:10]
 
 
-def get_market_summary():
-    """S&P 500 및 나스닥 종가 흐름 확인 + 미국 휴장일 체크"""
-    summary = {}
+def count_distribution_days(hist):
+    """최근 25거래일 오닐식 분배일(거래량 증가 + -0.2% 이하 하락, 이후 +5% 반등 시 해소)"""
+    if len(hist) < 26:
+        return 0
+    window = hist.tail(26)
+    dist_days = 0
+    for i in range(1, len(window)):
+        c_prev = float(window["Close"].iloc[i - 1])
+        c_curr = float(window["Close"].iloc[i])
+        v_prev = float(window["Volume"].iloc[i - 1])
+        v_curr = float(window["Volume"].iloc[i])
+        if c_prev <= 0:
+            continue
+        chg = (c_curr / c_prev - 1.0) * 100.0
+        if chg <= -0.2 and v_curr > v_prev:
+            subsequent_high = (
+                float(window["High"].iloc[i + 1:].max()) if i + 1 < len(window) else c_curr
+            )
+            if subsequent_high < c_curr * 1.05:
+                dist_days += 1
+    return dist_days
+
+
+def get_market_signal():
+    """SPY·QQQ 기반 시장 신호등(10·20 EMA + 25일 분배일) 및 최근 거래일 확인"""
+    info = {}
+    spy_hist = None
     latest_trade_date = None
-    for name, sym in [("S&P 500", "^GSPC"), ("NASDAQ", "^IXIC")]:
-        hist = yf.Ticker(sym).history(period="5d", interval="1d")
-        if len(hist) >= 2:
+
+    for sym in ["SPY", "QQQ"]:
+        hist = yf.Ticker(sym).history(period="6mo", interval="1d")
+        if len(hist) < 50:
+            continue
+        if sym == "SPY":
+            spy_hist = hist
             last_idx = hist.index[-1]
-            latest_trade_date = last_idx.tz_convert(ET_TZ).date() if last_idx.tzinfo else last_idx.date()
-            prev_c = float(hist["Close"].iloc[-2])
-            curr_c = float(hist["Close"].iloc[-1])
-            chg = (curr_c / prev_c - 1.0) * 100.0
-            summary[name] = {"close": curr_c, "chg": chg}
-    return summary, latest_trade_date
+            latest_trade_date = (
+                last_idx.tz_convert(ET_TZ).date() if last_idx.tzinfo else last_idx.date()
+            )
+        close = float(hist["Close"].iloc[-1])
+        prev = float(hist["Close"].iloc[-2])
+        chg = (close / prev - 1.0) * 100.0
+        ema10 = float(hist["Close"].ewm(span=10, adjust=False).mean().iloc[-1])
+        ema20 = float(hist["Close"].ewm(span=20, adjust=False).mean().iloc[-1])
+        sma50 = float(hist["Close"].tail(50).mean())
+        dist = count_distribution_days(hist)
+
+        info[sym] = {
+            "close": close,
+            "chg": chg,
+            "above_10": close >= ema10,
+            "above_20": close >= ema20,
+            "above_50": close >= sma50,
+            "dist_days": dist,
+        }
+
+    spy = info.get("SPY", {"above_10": False, "above_20": False, "above_50": False, "dist_days": 0, "close": 0, "chg": 0})
+    qqq = info.get("QQQ", {"above_10": False, "above_20": False, "above_50": False, "dist_days": 0, "close": 0, "chg": 0})
+    max_dist = max(spy["dist_days"], qqq["dist_days"])
+
+    if (not spy["above_20"] and not qqq["above_20"]) or max_dist >= 6:
+        light = "🔴 방어 모드 (신규 매수 자제 · 현금 비중 확대)"
+        bg, border = "#fce8e6", "#d93025"
+        sizing_guide = "지수 20일선 이탈 또는 분배일 과다 → 원칙상 신규 돌파 진입 보류, 진입 시에도 비중 상한 10% 이하"
+    elif (not spy["above_20"] or not qqq["above_20"]) or (not spy["above_10"] or not qqq["above_10"]) or max_dist >= 4:
+        light = "🟡 주의 모드 (점진적 노출 · 비중 상한 12.5%로 절반 축소)"
+        bg, border = "#fef7e0", "#f9ab00"
+        sizing_guide = "단기 추세 둔화 또는 분배일 누적 → A+급 1~2종목만 선별, 종목당 상한 12.5% · 1회 리스크 0.5~0.75% 권장"
+    else:
+        light = "🟢 정상 공격 모드 (원칙 풀가동 · 비중 상한 25%)"
+        bg, border = "#e6f4ea", "#188038"
+        sizing_guide = "SPY·QQQ 모두 10·20 EMA 위 정배열 & 분배일 안정 → 리스크 1.0~1.25% · 비중 상한 20~25% 정상 적용"
+
+    market_data = {
+        "SPY": spy,
+        "QQQ": qqq,
+        "light": light,
+        "bg": bg,
+        "border": border,
+        "sizing_guide": sizing_guide,
+    }
+    return market_data, spy_hist, latest_trade_date
 
 
-def analyze_stock(ticker, status):
-    """개별 종목 장 마감 결과 및 실패 원인 진단"""
-    hist = yf.Ticker(ticker).history(period="4mo", interval="1d")
+def analyze_stock(ticker, status, spy_hist):
+    """개별 종목 장 마감 결과, ADR(20일), RS 라인 신고가, 실패 원인 진단"""
+    hist = yf.Ticker(ticker).history(period="6mo", interval="1d")
     if hist.empty or len(hist) < 55:
         return None
 
@@ -95,7 +160,21 @@ def analyze_stock(ticker, status):
     avg_vol_50 = float(past["Volume"].tail(50).mean())
     vol_pct = (vol / avg_vol_50 * 100.0) if avg_vol_50 > 0 else 0.0
 
-    # 직전 15거래일 고점(피벗) 및 직전 10거래일 저점(VCP 하단)
+    # ADR(20일)% 및 변동성 맞춤 권장 손절폭(3.5% ~ 8.0%)
+    adr20 = float(((hist["High"] / hist["Low"]) - 1.0).tail(20).mean() * 100.0)
+    rec_stop_pct = min(8.0, max(3.5, round(adr20 * 1.2, 1)))
+
+    # RS 라인(vs SPY) 60거래일 신고가 여부
+    rs_badge = "-"
+    if spy_hist is not None and not spy_hist.empty:
+        aligned = pd.concat([hist["Close"], spy_hist["Close"]], axis=1, join="inner").dropna()
+        if len(aligned) >= 20:
+            rs_line = aligned.iloc[:, 0] / aligned.iloc[:, 1]
+            if float(rs_line.iloc[-1]) >= float(rs_line.tail(60).max()) * 0.995:
+                rs_badge = "🔥신고가"
+            elif float(rs_line.iloc[-1]) >= float(rs_line.tail(20).max()) * 0.995:
+                rs_badge = "상승"
+
     pivot = float(past["High"].tail(15).max())
     vcp_low = float(past["Low"].tail(10).min())
 
@@ -116,11 +195,10 @@ def analyze_stock(ticker, status):
     if chg_pct <= -2.0 and vol_pct >= 120:
         issues.append("대량 거래량 동반 하락(투매)")
 
-    # 다음 날 7시 교차검증 판정
     if close_p >= pivot and vol_pct >= 140 and close_p >= ma50:
         verdict = "✅ 돌파 성공 (추세 유지)"
         issue_text = "특이 문제 없음 (정상 돌파)"
-    elif close_p < ma50 or (close_p < vcp_low):
+    elif close_p < ma50 or close_p < vcp_low:
         verdict = "❌ 7시 제외 (추세/패턴 훼손)"
         issue_text = ", ".join(issues)
     elif high_p >= pivot and close_p < pivot and upper_wick >= 0.4:
@@ -140,7 +218,9 @@ def analyze_stock(ticker, status):
         "chg_pct": chg_pct,
         "pivot": pivot,
         "vol_pct": vol_pct,
-        "ma50": ma50,
+        "adr20": adr20,
+        "rec_stop_pct": rec_stop_pct,
+        "rs_badge": rs_badge,
         "issues": issue_text,
         "verdict": verdict,
         "raw_issues": issues,
@@ -149,26 +229,27 @@ def analyze_stock(ticker, status):
 
 def build_html_report(results, market, trade_date):
     now_kst = datetime.datetime.now(KST_TZ).strftime("%Y-%m-%d %H:%M KST")
-    sp = market.get("S&P 500", {"close": 0, "chg": 0})
-    nq = market.get("NASDAQ", {"close": 0, "chg": 0})
+    spy = market["SPY"]
+    qqq = market["QQQ"]
 
-    # 공통 문제점 요약 (7시 교차 검증 시 Gemini가 바로 참고할 핵심 포인트)
-    lessons = []
-    if sp["chg"] <= -0.7 or nq["chg"] <= -1.0:
-        lessons.append(f"시장 지수 약세(S&P 500 {sp['chg']:+.2f}%, NASDAQ {nq['chg']:+.2f}%)로 개별 돌파 종목에도 하방 압력이 작용함 → 오늘 신규 후보 진입 기준 보수적 적용 필요.")
-    else:
-        lessons.append(f"시장 지수는 안정적(S&P 500 {sp['chg']:+.2f}%)이었으므로, 밀린 종목은 개별 수급·매물 문제로 해석해야 함.")
+    def ema_tag(m):
+        return f"10EMA {'▲' if m['above_10'] else '▼'} · 20EMA {'▲' if m['above_20'] else '▼'} · 분배일 {m['dist_days']}회"
+
+    lessons = [f"<b>[시장 신호등]</b> {market['light']} — {market['sizing_guide']}"]
 
     low_vol_cnt = sum(1 for r in results if r["vol_pct"] < 140)
     wick_cnt = sum(1 for r in results if any("윗꼬리" in i for i in r["raw_issues"]))
     broken_list = [r["ticker"] for r in results if "❌" in r["verdict"]]
     squat_list = [r["ticker"] for r in results if "🟡" in r["verdict"]]
     success_list = [r["ticker"] for r in results if "✅" in r["verdict"]]
+    rs_high_list = [r["ticker"] for r in results if "🔥" in r["rs_badge"]]
 
     if low_vol_cnt >= len(results) * 0.7:
-        lessons.append(f"전체 {len(results)}개 중 {low_vol_cnt}개 종목이 50일 평균 대비 +40% 거래량 기준 미달 → 거래량 동반 없는 초반 반등 추격 금지.")
+        lessons.append(f"전체 {len(results)}개 중 {low_vol_cnt}개 종목이 50일 평균 대비 +40% 거래량 미달 → 거래량 없는 초반 반등 추격 금지.")
     if wick_cnt > 0:
-        lessons.append(f"{wick_cnt}개 종목에서 피벗 돌파 후 윗꼬리 매물 출회 발생 → 본장 개장 직후 추격보다 안착 확인 필수.")
+        lessons.append(f"{wick_cnt}개 종목에서 피벗 돌파 후 윗꼬리 매물 출회 → 개장 후 15분 오프닝 레인지(ORH) 돌파 안착 확인 필수.")
+    if rs_high_list:
+        lessons.append(f"RS 라인(vs SPY) 60일 신고가 주도주: {', '.join(rs_high_list)}")
     if squat_list:
         lessons.append(f"7시 교차검증 유지(스쿼트·재돌파 후보): {', '.join(squat_list)}")
     if broken_list:
@@ -191,10 +272,11 @@ def build_html_report(results, market, trade_date):
         rows_html += f"""
         <tr style="background-color:{bg};">
           <td style="padding:8px; border:1px solid #ddd; font-weight:bold;">{r['ticker']}</td>
-          <td style="padding:8px; border:1px solid #ddd;">{r['status']}</td>
           <td style="padding:8px; border:1px solid #ddd;">${r['close']:.2f} ({r['chg_pct']:+.2f}%)</td>
           <td style="padding:8px; border:1px solid #ddd;">${r['pivot']:.2f}</td>
           <td style="padding:8px; border:1px solid #ddd;">{r['vol_pct']:.0f}%</td>
+          <td style="padding:8px; border:1px solid #ddd;">{r['adr20']:.1f}% (-{r['rec_stop_pct']:.1f}%)</td>
+          <td style="padding:8px; border:1px solid #ddd; text-align:center;">{r['rs_badge']}</td>
           <td style="padding:8px; border:1px solid #ddd;">{r['issues']}</td>
           <td style="padding:8px; border:1px solid #ddd; font-weight:bold;">{r['verdict']}</td>
         </tr>
@@ -204,18 +286,21 @@ def build_html_report(results, market, trade_date):
     <html>
     <body style="font-family: Arial, sans-serif; color:#202124; line-height:1.5;">
       <h2 style="color:#1a73e8; border-bottom:2px solid #1a73e8; padding-bottom:6px;">
-        📊 미너비니 전일 추천 종목 장 마감 복기 ({trade_date} 마감)
+        📊 미너비니 장 마감 복기 v2 · 시장 신호등 ({trade_date} 마감)
       </h2>
       <p style="font-size:13px; color:#5f6368;">생성 시각: {now_kst}</p>
 
-      <div style="background:#f8f9fa; padding:12px 16px; border-radius:6px; margin-bottom:16px;">
-        <b>📈 미국 지수 마감:</b>
-        S&amp;P 500 <b>{sp['close']:,.2f} ({sp['chg']:+.2f}%)</b> |
-        NASDAQ <b>{nq['close']:,.2f} ({nq['chg']:+.2f}%)</b>
+      <div style="background:{market['bg']}; border-left:5px solid {market['border']}; padding:12px 16px; border-radius:6px; margin-bottom:16px;">
+        <div style="font-size:15px; font-weight:bold; margin-bottom:6px;">🚦 시장 신호등: {market['light']}</div>
+        <div style="font-size:13px;">
+          <b>SPY:</b> ${spy['close']:.2f} ({spy['chg']:+.2f}%) [{ema_tag(spy)}]<br>
+          <b>QQQ:</b> ${qqq['close']:.2f} ({qqq['chg']:+.2f}%) [{ema_tag(qqq)}]
+        </div>
+        <div style="font-size:12px; color:#3c4043; margin-top:6px;">👉 {market['sizing_guide']}</div>
       </div>
 
-      <div style="background:#fff8e1; border-left:4px solid #f9ab00; padding:12px 16px; margin-bottom:18px;">
-        <h3 style="margin-top:0; color:#b06000;">🔍 오전 7시 교차 검증용 핵심 복기 포인트</h3>
+      <div style="background:#f8f9fa; border-left:4px solid #1a73e8; padding:12px 16px; margin-bottom:18px;">
+        <h3 style="margin-top:0; color:#1a73e8;">🔍 오전 7시 교차 검증용 핵심 복기 포인트</h3>
         <ul style="margin:0; padding-left:20px;">{lessons_html}</ul>
       </div>
 
@@ -223,10 +308,11 @@ def build_html_report(results, market, trade_date):
         <thead>
           <tr style="background-color:#202124; color:#ffffff;">
             <th style="padding:8px; border:1px solid #ddd;">티커</th>
-            <th style="padding:8px; border:1px solid #ddd;">전일 등급</th>
             <th style="padding:8px; border:1px solid #ddd;">종가 (등락)</th>
-            <th style="padding:8px; border:1px solid #ddd;">피벗가</th>
-            <th style="padding:8px; border:1px solid #ddd;">50일대비 거래량</th>
+            <th style="padding:8px; border:1px solid #ddd;">피벗(15일)</th>
+            <th style="padding:8px; border:1px solid #ddd;">거래량(50일대비)</th>
+            <th style="padding:8px; border:1px solid #ddd;">ADR(권장손절)</th>
+            <th style="padding:8px; border:1px solid #ddd;">RS라인</th>
             <th style="padding:8px; border:1px solid #ddd;">문제점 진단</th>
             <th style="padding:8px; border:1px solid #ddd;">7시 대응 판정</th>
           </tr>
@@ -241,7 +327,7 @@ def build_html_report(results, market, trade_date):
 def send_email(subject, html_body):
     sender = os.environ["EMAIL_USER"]
     password = os.environ["EMAIL_PASS"]
-    recipient = recipient = (os.getenv("EMAIL_TO") or "").strip() or sender
+    recipient = (os.getenv("EMAIL_TO") or "").strip() or sender
 
     msg = MIMEMultipart("alternative")
     msg["Subject"] = subject
@@ -252,14 +338,14 @@ def send_email(subject, html_body):
     with smtplib.SMTP_SSL("smtp.gmail.com", 465) as server:
         server.login(sender, password)
         server.sendmail(sender, [recipient], msg.as_string())
-    print("복기 브리핑 메일 발송 완료:", subject)
+    print("복기 브리핑 v2 메일 발송 완료:", subject)
 
 
 def main():
     if not should_run_now():
         return
 
-    market, trade_date = get_market_summary()
+    market, spy_hist, trade_date = get_market_signal()
     now_et_date = datetime.datetime.now(ET_TZ).date()
     event_name = os.getenv("GITHUB_EVENT_NAME", "manual")
 
@@ -270,7 +356,7 @@ def main():
     candidates = load_candidates(CSV_PATH)
     results = []
     for c in candidates:
-        res = analyze_stock(c["ticker"], c["status"])
+        res = analyze_stock(c["ticker"], c["status"], spy_hist)
         if res:
             results.append(res)
 
@@ -279,7 +365,8 @@ def main():
         sys.exit(0)
 
     today_kst = datetime.datetime.now(KST_TZ).strftime("%Y-%m-%d")
-    subject = f"[미너비니 장마감 복기] {today_kst} 전일 추천 종목 문제점 브리핑"
+    light_icon = market["light"].split()[0]
+    subject = f"[미너비니 장마감 복기 {light_icon}] {today_kst} 시장 신호등 및 전일 종목 브리핑"
     html = build_html_report(results, market, trade_date)
     send_email(subject, html)
 
