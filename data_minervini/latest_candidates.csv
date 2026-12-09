@@ -1,11 +1,11 @@
 ﻿Date,Ticker,Name,Sector,Status,Close,Change(%),RS_Rank,From_52W_High(%),From_52W_Low(%),MA50,MA150,MA200,VCP_Sign
-2026-12-09,PTC,PTC Inc.,Information Technology,최우선 후보 (트렌드 + VCP 수축),196.85,-0.03,98.8,-0.15,81.43,191.98,154.33,152.24,True
-2026-12-09,MTD,Mettler Toledo,Health Care,최우선 후보 (트렌드 + VCP 수축),1714.91,-0.23,97.8,-5.07,67.63,1662.48,1414.78,1379.84,True
-2026-12-09,LH,Labcorp,Health Care,최우선 후보 (트렌드 + VCP 수축),386.75,0.73,97.0,-0.52,59.34,349.13,310.28,299.37,True
-2026-12-09,ADP,Automatic Data Processing,Industrials,최우선 후보 (트렌드 + VCP 수축),322.58,0.27,96.6,-1.42,73.85,296.46,263.74,248.72,True
-2026-12-09,BDX,Becton Dickinson,Health Care,최우선 후보 (트렌드 + VCP 수축),211.96,-1.21,96.2,-4.86,52.17,202.71,176.13,171.11,True
-2026-12-09,TYL,Tyler Technologies,Information Technology,최우선 후보 (트렌드 + VCP 수축),427.16,0.91,96.0,-9.11,57.79,389.07,343.06,342.94,True
-2026-12-09,ABNB,Airbnb,Consumer Discretionary,최우선 후보 (트렌드 + VCP 수축),188.14,1.28,95.6,-4.92,62.85,174.2,160.61,153.89,True
-2026-12-09,VLTO,Veralto,Industrials,최우선 후보 (트렌드 + VCP 수축),118.37,-0.04,95.4,-2.98,48.32,109.9,97.69,95.74,True
-2026-12-09,GPN,Global Payments,Financials,최우선 후보 (트렌드 + VCP 수축),93.12,-0.18,94.8,-9.51,53.27,88.98,82.5,79.39,True
-2026-12-09,PLTR,Palantir Technologies,Information Technology,최우선 후보 (트렌드 + VCP 수축),186.77,1.28,94.6,-12.29,75.59,181.4,159.99,156.39,True
+2026-12-09,PTC,PTC Inc.,Information Technology,최우선 후보 (트렌드 + VCP 수축),196.8,-0.05,98.8,-0.17,81.39,191.98,154.33,152.24,True
+2026-12-09,MTD,Mettler Toledo,Health Care,최우선 후보 (트렌드 + VCP 수축),1713.54,-0.31,98.0,-5.15,67.49,1662.46,1414.77,1379.83,True
+2026-12-09,LH,Labcorp,Health Care,최우선 후보 (트렌드 + VCP 수축),384.69,0.19,97.0,-1.05,58.49,349.08,310.26,299.36,True
+2026-12-09,BDX,Becton Dickinson,Health Care,최우선 후보 (트렌드 + VCP 수축),212.12,-1.14,96.6,-4.78,52.29,202.71,176.13,171.11,True
+2026-12-09,ADP,Automatic Data Processing,Industrials,최우선 후보 (트렌드 + VCP 수축),321.79,0.02,96.4,-1.66,73.42,296.44,263.74,248.72,True
+2026-12-09,TYL,Tyler Technologies,Information Technology,최우선 후보 (트렌드 + VCP 수축),426.98,0.87,96.2,-9.15,57.72,389.07,343.06,342.94,True
+2026-12-09,ABNB,Airbnb,Consumer Discretionary,최우선 후보 (트렌드 + VCP 수축),188.41,1.43,95.8,-4.78,63.08,174.21,160.61,153.89,True
+2026-12-09,VLTO,Veralto,Industrials,최우선 후보 (트렌드 + VCP 수축),118.31,-0.1,95.6,-3.03,48.24,109.89,97.69,95.74,True
+2026-12-09,GPN,Global Payments,Financials,최우선 후보 (트렌드 + VCP 수축),92.92,-0.4,95.0,-9.71,52.94,88.97,82.5,79.39,True
+2026-12-09,PLTR,Palantir Technologies,Information Technology,최우선 후보 (트렌드 + VCP 수축),186.56,1.16,94.6,-12.39,75.39,181.39,159.99,156.39,True
