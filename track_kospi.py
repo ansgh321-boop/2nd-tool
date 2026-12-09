@@ -178,5 +178,11 @@ def format_section(title: str, items: list[dict]) -> list[str]:
     for idx, item in enumerate(items, 1):
         sec_lines.append(
             f"{idx}. {item['Name']}({item['Code']}) | {item['Status']}\n"
-            f"   1차:{item['Close(1차_50%)']:,}({item['Change(%)']:+.1f}%) | 2차:{item['2차매수(-5%_25%)']:,} | 3차:{item['3차매수(-10%_25%)']:,} | 손절:{item['전량손절(총시드-10%)']:,}\n"
-            f"   익절:{item['1차익절(25일선/+2%↑)']:,} | 이격:{item['Disp25']}%({item['Disp25_Limit']:.0f}) | 거래대금:{item['20일평균
+            f"   1차:{item['Close(1차_50%)']:,}({item['Change(%)']:+.1f}%) | "
+            f"2차:{item['2차매수(-5%_25%)']:,} | 3차:{item['3차매수(-10%_25%)']:,} | "
+            f"손절:{item['전량손절(총시드-10%)']:,}\n"
+            f"   익절:{item['1차익절(25일선/+2%↑)']:,} | "
+            f"이격:{item['Disp25']}%({item['Disp25_Limit']:.0f}) | "
+            f"거래대금:{item['20일평균거래대금(억)']}억"
+        )
+    return sec_lines
