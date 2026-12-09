@@ -5,8 +5,6 @@ import requests
 import pandas as pd
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
-from email.mime.base import MIMEBase
-from email import encoders
 
 
 def send_notifications(strategy_name: str, csv_path: str):
@@ -74,10 +72,15 @@ def send_notifications(strategy_name: str, csv_path: str):
             """
         msg.attach(MIMEText(html_body, "html"))
 
-        with open(csv_path, "rb") as f:
-            part = MIMEBase("application", "octet-stream")
-            part.set_payload(f.read())
-        encoders.encode_base64(part)
+        # CSV 파일 첨부 (text/csv 형식)
+        try:
+            with open(csv_path, "r", encoding="utf-8-sig") as f:
+                csv_content = f.read()
+        except UnicodeDecodeError:
+            with open(csv_path, "r", encoding="cp949") as f:
+                csv_content = f.read()
+
+        part = MIMEText(csv_content, "csv", "utf-8")
         part.add_header("Content-Disposition", f"attachment; filename={os.path.basename(csv_path)}")
         msg.attach(part)
 
