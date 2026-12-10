@@ -106,10 +106,8 @@ def compute_indicators(df: pd.DataFrame) -> pd.DataFrame | None:
     )
     connors_rsi2 = (rsi2 + rsi_streak + pct_rank_100) / 3.0
 
-    # 20일 이격도(%) = (종가 / 20일 이평선 - 1) * 100
     disparity20_pct = ((close / ma20) - 1.0) * 100.0
 
-    # MACD(12, 26, 9) 히스토그램
     ema12 = close.ewm(span=12, adjust=False).mean()
     ema26 = close.ewm(span=26, adjust=False).mean()
     macd_line = ema12 - ema26
@@ -177,9 +175,7 @@ def select_lists(
     min_dollar_vol_20d: float = 20_000_000.0,
     max_disparity20_pct: float = -10.0,
 ) -> tuple[pd.DataFrame, pd.DataFrame, str]:
-    """
-    코너스 RSI(2) TOP 10과 이격도·MACD 반등 TOP 10을 중복 제한 없이 각각 추출합니다.
-    """
+    """코너스 RSI(2) TOP 10과 이격도·MACD 반등 TOP 10을 중복 제한 없이 각각 추출합니다."""
     connors_rows: list[dict] = []
     disparity_rows: list[dict] = []
     latest_dates: list[str] = []
@@ -206,12 +202,9 @@ def select_lists(
             p1 = float(last["close"])
             ma5_val = float(last["ma5"])
             ma20_val = float(last["ma20"])
-            # 50:25:25 비대칭 3분할 진입 시 전량 평균단가 = 0.50*P1 + 0.25*(0.95*P1) + 0.25*(0.90*P1) = 0.9625*P1
             avg_3split = p1 * 0.9625
-            # 총 시드 -10% 손절 기준가(3분할 전량 평단 기준 -10% 근사치)
             stop_m10_approx = avg_3split * 0.90
 
-            # 1) 코너스 RSI(2) 후보 (200일선 상회 + 과매도)
             if last["close"] > last["ma200"] and last["connors_rsi2"] <= 25.0:
                 connors_rows.append(
                     {
@@ -227,7 +220,6 @@ def select_lists(
                     }
                 )
 
-            # 2) 이격도·MACD 반등 후보 (50일선 상승 조건 미적용)
             hist_rebound = (last["macd_hist"] > prev1["macd_hist"]) and (
                 prev1["macd_hist"] <= prev2["macd_hist"] or prev1["macd_hist"] < 0
             )
@@ -238,46 +230,4 @@ def select_lists(
                         "universe": universe_name,
                         "ticker": ticker,
                         "close": round(p1, 2),
-                        "disparity20_pct": round(float(last["disparity20_pct"]), 2),
-                        "macd_hist": round(float(last["macd_hist"]), 4),
-                        "buy_50": round(p1, 2),
-                        "buy_25_m5": round(p1 * 0.95, 2),
-                        "buy_25_m10": round(p1 * 0.90, 2),
-                        "tp_half_plus2": round(p1 * 1.02, 2),
-                        "tp_half_ma20": round(ma20_val, 2),
-                        "trail_ma5": round(ma5_val, 2),
-                        "stop_m10_ref": round(stop_m10_approx, 2),
-                        "dollar_vol_m": round(float(last["dollar_vol_20d"]) / 1_000_000, 1),
-                    }
-                )
-
-    latest_trade_date = max(latest_dates) if latest_dates else "N/A"
-
-    connors_df = (
-        pd.DataFrame(connors_rows)
-        .sort_values(by=["connors_rsi2", "dollar_vol_m"], ascending=[True, False])
-        .head(10)
-        .reset_index(drop=True)
-        if connors_rows
-        else pd.DataFrame()
-    )
-
-    disparity_df = (
-        pd.DataFrame(disparity_rows)
-        .sort_values(by=["disparity20_pct", "dollar_vol_m"], ascending=[True, False])
-        .head(10)
-        .reset_index(drop=True)
-        if disparity_rows
-        else pd.DataFrame()
-    )
-
-    return connors_df, disparity_df, latest_trade_date
-
-
-def build_summary_text(
-    connors_df: pd.DataFrame,
-    disparity_df: pd.DataFrame,
-    latest_trade_date: str,
-) -> str:
-    lines: list[str] = [
-        f"미국장 코너스 RSI(2) & 이격도·MACD 리포트 (데이터 기준일: {latest_trade_date})",
+                        "disparity20_pct": round(
