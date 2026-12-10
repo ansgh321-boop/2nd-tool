@@ -4,7 +4,21 @@ import requests
 import pandas as pd
 import yfinance as yf
 
-# 엔벨로프 편차율(1 - 기준/100) 산출용 고변동성 섹터 (이격도 기준선은 추천 필터 제외·참고용)
+MA_WINDOW = 20
+MA5_WINDOW = 5
+TARGET_COUNT = 5
+SMALL_MID_N = 500
+CHUNK_SIZE = 100
+OUTPUT_DIR = "data_disparity"
+
+# 비대칭 3분할 비중 및 진입 배수
+WEIGHTS = (0.50, 0.25, 0.25)
+SPLIT_MULTS = (1.00, 0.95, 0.90)
+STOP_LOSS_PCT = 0.10
+FIRST_TP_MIN_GAIN = 1.02
+MAX_HOLD_DAYS = 15
+
+# 엔벨로프 편차율(1 - 기준/100) 및 참고용 이격도 기준선
 HIGH_VOL_SECTORS = {
     "Information Technology",
     "Communication Services",
@@ -24,11 +38,6 @@ MIDSMALL_TOP10 = [
 
 SP500_TOP10_SET = set(SP500_TOP10)
 MIDSMALL_TOP10_SET = set(MIDSMALL_TOP10)
-
-TARGET_COUNT = 5
-SMALL_MID_N = 500
-CHUNK_SIZE = 100
-OUTPUT_DIR = "data_disparity"
 
 
 def fetch_wiki_table(url: str, min_rows: int) -> pd.DataFrame:
@@ -61,8 +70,36 @@ def get_combined_universe() -> pd.DataFrame:
     sm_combined["Universe"] = "러셀/중소형 TOP500"
 
     full_df = pd.concat([sp500, sm_combined], ignore_index=True).drop_duplicates(subset=["Ticker"]).reset_index(drop=True)
-    print(f"통합 스캔 대상 로드 완료: S&P 500 ({len(sp500)}개) + 중소형 상위 ({len(sm_combined)}개) = 총 {len(full_df)}개")
+    print(
+        f"통합 스캔 대상 로드 완료: S&P 500 ({len(sp500)}개) + "
+        f"중소형 상위 ({len(sm_combined)}개) = 총 {len(full_df)}개"
+    )
     return full_df
+
+
+def calc_targets_and_weights(close_price: float, ma20_val: float) -> dict:
+    p1 = close_price * SPLIT_MULTS[0]
+    p2 = close_price * SPLIT_MULTS[1]
+    p3 = close_price * SPLIT_MULTS[2]
+
+    avg_price = 1.0 / (
+        WEIGHTS[0] / p1 + WEIGHTS[1] / p2 + WEIGHTS[2] / p3
+    )
+    stop_loss = avg_price * (1.0 - STOP_LOSS_PCT)
+    tp1 = max(ma20_val, close_price * FIRST_TP_MIN_GAIN)
+
+    return {
+        "Close(1차_50%)": round(p1, 2),
+        "2차매수(-5%_25%)": round(p2, 2),
+        "3차매수(-10%_25%)": round(p3, 2),
+        "3분할평단": round(avg_price, 2),
+        "전량손절(-10%)": round(stop_loss, 2),
+        "1차익절(20일선/+2%↑)": round(tp1, 2),
+        "비중_1차(%)": int(WEIGHTS[0] * 100),
+        "비중_2차(%)": int(WEIGHTS[1] * 100),
+        "비중_3차(%)": int(WEIGHTS[2] * 100),
+        "최대보유일": MAX_HOLD_DAYS,
+    }
 
 
 def analyze_stock(row, t_df: pd.DataFrame, latest_date: str) -> dict | None:
@@ -70,15 +107,14 @@ def analyze_stock(row, t_df: pd.DataFrame, latest_date: str) -> dict | None:
         return None
 
     close = t_df["Close"]
-    ma5 = close.rolling(window=5).mean()
-    ma20 = close.rolling(window=20).mean()
+    ma5 = close.rolling(window=MA5_WINDOW).mean()
+    ma20 = close.rolling(window=MA_WINDOW).mean()
     disp20 = (close / ma20) * 100
 
     ema12 = close.ewm(span=12, adjust=False).mean()
     ema26 = close.ewm(span=26, adjust=False).mean()
     macd_line = ema12 - ema26
-    signal_line = macd_line.ewm(span=9, adjust=False).mean()
-    hist = macd_line - signal_line
+    hist = macd_line - macd_line.ewm(span=9, adjust=False).mean()
 
     if pd.isna(disp20.iloc[-2]) or pd.isna(ma5.iloc[-1]) or pd.isna(ma20.iloc[-2]):
         return None
@@ -126,31 +162,9 @@ def analyze_stock(row, t_df: pd.DataFrame, latest_date: str) -> dict | None:
     is_bullish_hold = (c > o) and (l >= prev_l * 0.995)
     candle_ok = is_long_lower_wick or is_bullish_hold
 
-    # 과매도 기준선은 추천 필터에서 제외하고, 재진입 → MACD 축소 + 캔들 기준으로 판별
+    # 이격도 과매도 기준선은 추천 필터에서 제외하고 참고용으로만 유지
     all_ok = env_reentry and macd_shrinking and candle_ok
-
-    buy1 = round(c, 2)
-    buy2 = round(c * 0.95, 2)
-    buy3 = round(c * 0.90, 2)
-    full_avg = 1.0 / (0.50 / c + 0.25 / (c * 0.95) + 0.25 / (c * 0.90))
-    stop_loss = round(full_avg * 0.90, 2)
-    ma20_val = float(ma20.iloc[-1])
-    ma5_val = float(ma5.iloc[-1])
-    tp1 = round(max(ma20_val, c * 1.02), 2)
-    change_pct = round(((c - prev_c) / prev_c) * 100, 2)
-    disp_curr = round(float(disp20.iloc[-1]), 2)
     gap_vs_lower = round(((c - curr_lower) / curr_lower) * 100, 2)
-
-    is_sp_top10 = ticker in SP500_TOP10_SET
-    is_sm_top10 = ticker in MIDSMALL_TOP10_SET
-    is_core = is_sp_top10 or is_sm_top10
-
-    if is_sp_top10:
-        priority_label = "★S&P핵심TOP10"
-    elif is_sm_top10:
-        priority_label = "★중소형TOP10"
-    else:
-        priority_label = "일반"
 
     if all_ok:
         status = "매수 후보 (하단선 재진입+MACD+캔들)"
@@ -171,6 +185,19 @@ def analyze_stock(row, t_df: pd.DataFrame, latest_date: str) -> dict | None:
         status = "밴드 내 추세 (참고용)"
         rank_score = 5
 
+    is_sp_top10 = ticker in SP500_TOP10_SET
+    is_sm_top10 = ticker in MIDSMALL_TOP10_SET
+    is_core = is_sp_top10 or is_sm_top10
+
+    if is_sp_top10:
+        priority_label = "★S&P핵심TOP10"
+    elif is_sm_top10:
+        priority_label = "★중소형TOP10"
+    else:
+        priority_label = "일반"
+
+    targets = calc_targets_and_weights(c, float(ma20.iloc[-1]))
+
     return {
         "Date": latest_date,
         "Universe": universe,
@@ -185,16 +212,12 @@ def analyze_stock(row, t_df: pd.DataFrame, latest_date: str) -> dict | None:
         "MACD_Shrinking": macd_shrinking,
         "Candle_OK": candle_ok,
         "Status": status,
-        "Close(1차_50%)": buy1,
-        "2차매수(-5%_25%)": buy2,
-        "3차매수(-10%_25%)": buy3,
-        "전량손절(총시드-10%)": stop_loss,
-        "1차익절(20일선/+2%↑)": tp1,
-        "5일선(잔여추세)": round(ma5_val, 2),
+        **targets,
+        "5일선(잔여추세)": round(float(ma5.iloc[-1]), 2),
         "Env_Lower": round(curr_lower, 2),
         "Gap_vs_Lower(%)": gap_vs_lower,
-        "Change(%)": change_pct,
-        "Disp20_Ref": disp_curr,
+        "Change(%)": round(((c - prev_c) / prev_c) * 100, 2),
+        "Disp20_Ref": round(float(disp20.iloc[-1]), 2),
         "Disp20_Ref_Limit": ref_threshold,
         "MACD_Hist": round(hist_curr, 4),
     }
@@ -207,7 +230,6 @@ def main():
 
     confirmed_all = []
     all_records = []
-    core_records = {}
     latest_date = pd.Timestamp.utcnow().strftime("%Y-%m-%d")
 
     for start in range(0, total_stocks, CHUNK_SIZE):
@@ -218,12 +240,8 @@ def main():
 
         try:
             data = yf.download(
-                tickers,
-                period="90d",
-                interval="1d",
-                auto_adjust=True,
-                progress=False,
-                threads=True,
+                tickers, period="90d", interval="1d",
+                auto_adjust=True, progress=False, threads=True,
             )
         except Exception as e:
             print(f"청크 다운로드 오류 건너뜀: {e}")
@@ -232,96 +250,4 @@ def main():
         if data is None or data.empty:
             continue
 
-        latest_date = data.index.max().strftime("%Y-%m-%d")
-        is_multi = isinstance(data.columns, pd.MultiIndex)
-
-        for row in chunk_df.itertuples(index=False):
-            ticker = row.Ticker
-            try:
-                if is_multi:
-                    if ticker not in data["Close"].columns:
-                        continue
-                    t_df = pd.DataFrame({
-                        "Open": data["Open"][ticker],
-                        "High": data["High"][ticker],
-                        "Low": data["Low"][ticker],
-                        "Close": data["Close"][ticker],
-                    }).dropna()
-                else:
-                    t_df = data[["Open", "High", "Low", "Close"]].dropna()
-            except Exception:
-                continue
-
-            rec = analyze_stock(row, t_df, latest_date)
-            if not rec:
-                continue
-
-            all_records.append(rec)
-            if rec["All_OK"]:
-                confirmed_all.append(rec)
-            if rec["Is_Core"]:
-                core_records[ticker] = rec
-
-    csv_cols = [
-        "Date", "Universe", "Ticker", "Name", "Sector", "Priority", "Status",
-        "Env_Reentry", "MACD_Shrinking", "Candle_OK",
-        "Close(1차_50%)", "2차매수(-5%_25%)", "3차매수(-10%_25%)",
-        "전량손절(총시드-10%)", "1차익절(20일선/+2%↑)", "5일선(잔여추세)",
-        "Env_Lower", "Gap_vs_Lower(%)", "Change(%)",
-        "Disp20_Ref", "Disp20_Ref_Limit", "MACD_Hist",
-    ]
-
-    lines = [
-        f"=== [S&P 500 + 중소형 상위 500] {latest_date} 오늘의 추천 리포트 ===",
-        f"대상: S&P 500 (500개) + 미국 중소형주 상위 500위 = 총 {total_stocks}개 기업 전수 스캔",
-        "조건: 엔벨로프 하단선 터치 후 재진입 → MACD 음수 축소 + 하락 멈춤 캔들 (이격도 기준선은 참고용)",
-        "비중/손절: 비대칭 3분할(50:25:25) / 총 시드 -10% 손절 / 20일선(+2%↑) 절반익절 + 5일선 홀딩",
-        "",
-    ]
-
-    if confirmed_all:
-        confirmed_sorted = sorted(
-            confirmed_all,
-            key=lambda x: (not x["Is_Core"], x["Gap_vs_Lower(%)"], x["Universe"] != "S&P 500"),
-        )
-        final_picks = confirmed_sorted[:TARGET_COUNT]
-        out_df = pd.DataFrame(final_picks)[csv_cols]
-
-        lines.append(
-            f"[통합 스캔 결과: 총 {len(confirmed_all)}개 조건 충족 → 최우선 {len(final_picks)}종목 선별]"
-        )
-        lines.append("")
-        for idx, item in enumerate(final_picks, 1):
-            lines.append(
-                f"{idx}. {item['Ticker']} ({item['Name']}) | [{item['Universe']}] · [{item['Priority']}]\n"
-                f"   · 종가/1차(50%): ${item['Close(1차_50%)']} | 2차(-5%, 25%): ${item['2차매수(-5%_25%)']} | 3차(-10%, 25%): ${item['3차매수(-10%_25%)']}\n"
-                f"   · 전량손절(총시드-10%): ${item['전량손절(총시드-10%)']} | 1차익절(20일선/+2%↑): ${item['1차익절(20일선/+2%↑)']} | 5일선: ${item['5일선(잔여추세)']}\n"
-                f"   · 하단선: ${item['Env_Lower']} ({item['Gap_vs_Lower(%)']:+.2f}%) | [참고] 20일 이격도: {item['Disp20_Ref']}% (기준 {item['Disp20_Ref_Limit']}) | 등락률: {item['Change(%)']}%"
-            )
-    else:
-        fallback_list = sorted(
-            all_records,
-            key=lambda x: (x["Rank_Score"], x["Gap_vs_Lower(%)"], not x["Is_Core"]),
-        )[:TARGET_COUNT]
-        out_df = pd.DataFrame(fallback_list)[csv_cols] if fallback_list else pd.DataFrame(columns=csv_cols)
-
-        lines.append("[통합 스캔 결과: 오늘 진입 조건(하단선 재진입+MACD 축소+하락 멈춤 캔들)을 모두 충족한 기업이 0개입니다]")
-        lines.append("→ 대체 안내: 재진입·MACD 축소·하단선 근접 순 상위 종목 (이격도 기준선은 참고용)")
-        lines.append("")
-        for idx, item in enumerate(fallback_list, 1):
-            lines.append(
-                f"{idx}. {item['Ticker']} ({item['Name']}) | [{item['Universe']}] · [{item['Priority']}] | {item['Status']}\n"
-                f"   · 현재가: ${item['Close(1차_50%)']} (등락률 {item['Change(%)']}%) | 하단선: ${item['Env_Lower']} ({item['Gap_vs_Lower(%)']:+.2f}%) | [참고] 20일 이격도: {item['Disp20_Ref']}% | MACD: {item['MACD_Hist']}"
-            )
-
-    out_df.to_csv(f"{OUTPUT_DIR}/latest_candidates.csv", index=False, encoding="utf-8-sig")
-
-    summary_text = "\n".join(lines)
-    with open(f"{OUTPUT_DIR}/daily_report_summary.txt", "w", encoding="utf-8") as f:
-        f.write(summary_text)
-
-    print(summary_text)
-
-
-if __name__ == "__main__":
-    main()
+        latest_date = data.index.max
