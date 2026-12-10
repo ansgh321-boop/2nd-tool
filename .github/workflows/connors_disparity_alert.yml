@@ -1,13 +1,18 @@
-name: Connors RSI2 + Disparity Daily Alert
+name: Connors RSI2 and Disparity MACD Alert
 
 on:
   schedule:
-    - cron: "30 21 * * *"
+    # 미국 정규장 마감 후(한국 시간 오전 06:20 / 07:20) 반영되도록 설정
+    - cron: "20 21 * * 1-5"
+    - cron: "20 22 * * 1-5"
   workflow_dispatch:
 
 jobs:
-  run-alert:
+  run-screener:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -16,15 +21,30 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+          cache: "pip"
 
       - name: Install dependencies
         run: |
-          pip install --upgrade pip
-          pip install pandas numpy yfinance requests lxml html5lib beautifulsoup4 tabulate
+          python -m pip install --upgrade pip
+          pip install numpy pandas requests yfinance lxml html5lib
 
-      - name: Run Connors + Disparity screening and send email
+      - name: Run Connors and Disparity screener
         env:
-          EMAIL_ADDRESS: ${{ secrets.EMAIL_ADDRESS }}
-          EMAIL_PASSWORD: ${{ secrets.EMAIL_PASSWORD }}
+          GMAIL_SENDER: ${{ secrets.GMAIL_SENDER }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+          GMAIL_RECEIVER: ${{ secrets.GMAIL_RECEIVER }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python run_connors_and_disparity.py
+
+      - name: Commit updated CSV and summary artifacts
         run: |
-          python run_connors_and_disparity.py
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f data/connors_top10.csv data/disparity_macd_top10.csv data/daily_report_summary.txt
+          if ! git diff --staged --quiet; then
+            git commit -m "chore: update Connors and Disparity top 10 results"
+            git push
+          else
+            echo "No changes to commit."
+          fi
