@@ -128,7 +128,6 @@ def get_russell2000_top500_tickers(
             df = pd.read_csv(path)
             col = "Symbol" if "Symbol" in df.columns else df.columns[0]
             local_list = _clean_ticker_list(df[col].dropna().tolist(), sp500_set, limit=500)
-            # 실제 티커가 최소 10개 이상 들어있는 유효 CSV만 채택
             if len(local_list) >= 10:
                 print(f"[INFO] 로컬 CSV에서 러셀 2000 {len(local_list)}개 로드 완료")
                 return local_list
@@ -465,20 +464,21 @@ def send_telegram_if_configured(text: str) -> None:
 
 def send_email_if_configured(subject: str, body: str) -> None:
     sender = (
-        os.getenv("GMAIL_SENDER")
+        os.getenv("EMAIL_ADDRESS")
+        or os.getenv("GMAIL_SENDER")
         or os.getenv("EMAIL_SENDER")
         or os.getenv("SMTP_USER")
         or ""
     ).strip()
     password = (
-        os.getenv("GMAIL_APP_PASSWORD")
-        or os.getenv("EMAIL_PASSWORD")
+        os.getenv("EMAIL_PASSWORD")
+        or os.getenv("GMAIL_APP_PASSWORD")
         or os.getenv("SMTP_PASSWORD")
         or ""
     ).strip()
     receiver = (
-        os.getenv("GMAIL_RECEIVER")
-        or os.getenv("EMAIL_RECEIVER")
+        os.getenv("EMAIL_RECEIVER")
+        or os.getenv("GMAIL_RECEIVER")
         or sender
     ).strip()
 
