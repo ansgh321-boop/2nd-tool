@@ -1,0 +1,2 @@
+date,universe,ticker,close,disparity20_pct,macd_hist,buy_50,buy_25_m5,buy_25_m10,tp_half_plus2,tp_half_ma20,trail_ma5,stop_m10_ref,dollar_vol_m
+2026-12-10,SP500,WSM,183.79,-14.2,-2.5044,183.79,174.6,165.41,187.46,214.19,188.66,159.2,339.7
