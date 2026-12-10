@@ -231,3 +231,139 @@ def select_lists(
                         "ticker": ticker,
                         "close": round(p1, 2),
                         "disparity20_pct": round(float(last["disparity20_pct"]), 2),
+                        "macd_hist": round(float(last["macd_hist"]), 4),
+                        "buy_50": round(p1, 2),
+                        "buy_25_m5": round(p1 * 0.95, 2),
+                        "buy_25_m10": round(p1 * 0.90, 2),
+                        "tp_half_plus2": round(p1 * 1.02, 2),
+                        "tp_half_ma20": round(ma20_val, 2),
+                        "trail_ma5": round(ma5_val, 2),
+                        "stop_m10_ref": round(stop_m10_approx, 2),
+                        "dollar_vol_m": round(float(last["dollar_vol_20d"]) / 1_000_000, 1),
+                    }
+                )
+
+    latest_trade_date = max(latest_dates) if latest_dates else "N/A"
+
+    connors_df = (
+        pd.DataFrame(connors_rows)
+        .sort_values(by=["connors_rsi2", "dollar_vol_m"], ascending=[True, False])
+        .head(10)
+        .reset_index(drop=True)
+        if connors_rows
+        else pd.DataFrame()
+    )
+
+    disparity_df = (
+        pd.DataFrame(disparity_rows)
+        .sort_values(by=["disparity20_pct", "dollar_vol_m"], ascending=[True, False])
+        .head(10)
+        .reset_index(drop=True)
+        if disparity_rows
+        else pd.DataFrame()
+    )
+
+    return connors_df, disparity_df, latest_trade_date
+
+
+def build_summary_text(
+    connors_df: pd.DataFrame,
+    disparity_df: pd.DataFrame,
+    latest_trade_date: str,
+) -> str:
+    lines: list[str] = [
+        f"미국장 코너스 RSI(2) & 이격도·MACD 리포트 (데이터 기준일: {latest_trade_date})",
+        "=" * 68,
+        "",
+        "[1] 코너스 RSI(2) TOP 10 (중복 허용)",
+    ]
+    if connors_df.empty:
+        lines.append("  - 조건 충족 종목 없음")
+    else:
+        for idx, row in connors_df.iterrows():
+            lines.append(
+                f"  {idx+1:2d}. {row['ticker']} ({row['universe']}) | 종가 ${row['close']} | "
+                f"CRSI2 {row['connors_rsi2']} (RSI2 {row['rsi2']}) | "
+                f"5일선 ${row['ma5']} | -7%손절 ${row['stop_7pct']}"
+            )
+
+    lines.extend(["", "[2] 이격도·MACD 반등 TOP 10 (중복 허용 / 50:25:25 분할·총시드 -10%)"])
+    if disparity_df.empty:
+        lines.append("  - 조건 충족 종목 없음")
+    else:
+        for idx, row in disparity_df.iterrows():
+            lines.append(
+                f"  {idx+1:2d}. {row['ticker']} ({row['universe']}) | 종가 ${row['close']} | "
+                f"이격 {row['disparity20_pct']}% | MACD {row['macd_hist']} | "
+                f"분할 ${row['buy_50']}/${row['buy_25_m5']}/${row['buy_25_m10']} | "
+                f"절반익절 +2%(${row['tp_half_plus2']})·20일선(${row['tp_half_ma20']}) | "
+                f"5일선 ${row['trail_ma5']} | -10%손절참고 ${row['stop_m10_ref']}"
+            )
+
+    return "\n".join(lines)
+
+
+def send_telegram_if_configured(text: str) -> None:
+    token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+    chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+    if not token or not chat_id:
+        return
+
+    url = f"https://api.telegram.org/bot{token}/sendMessage"
+    for chunk_start in range(0, len(text), 3800):
+        chunk = text[chunk_start : chunk_start + 3800]
+        resp = requests.post(
+            url,
+            json={"chat_id": chat_id, "text": chunk},
+            timeout=15,
+        )
+        resp.raise_for_status()
+
+
+def send_email_if_configured(subject: str, body: str) -> None:
+    sender = os.getenv("GMAIL_SENDER", "").strip()
+    password = os.getenv("GMAIL_APP_PASSWORD", "").strip()
+    receiver = os.getenv("GMAIL_RECEIVER", "").strip()
+    if not sender or not password or not receiver:
+        return
+
+    msg = MIMEMultipart()
+    msg["From"] = sender
+    msg["To"] = receiver
+    msg["Subject"] = subject
+    msg.attach(MIMEText(body, "plain", "utf-8"))
+
+    with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=20) as server:
+        server.login(sender, password)
+        server.send_message(msg)
+
+
+def main() -> None:
+    sp500 = get_sp500_tickers()
+    r2k_top500 = get_russell2000_top500_tickers("data/russell2000_top500.csv")
+
+    connors_df, disparity_df, latest_trade_date = select_lists(
+        universe_map={"SP500": sp500, "R2K_TOP500": r2k_top500},
+        min_dollar_vol_20d=20_000_000.0,
+        max_disparity20_pct=-10.0,
+    )
+
+    out_dir = Path("data")
+    out_dir.mkdir(exist_ok=True)
+    connors_df.to_csv(out_dir / "connors_top10.csv", index=False)
+    disparity_df.to_csv(out_dir / "disparity_macd_top10.csv", index=False)
+
+    summary = build_summary_text(connors_df, disparity_df, latest_trade_date)
+    (out_dir / "daily_report_summary.txt").write_text(summary, encoding="utf-8")
+
+    print("\n" + summary)
+
+    send_telegram_if_configured(summary)
+    send_email_if_configured(
+        subject=f"[미국장] 코너스 & 이격도·MACD TOP 10 ({latest_trade_date})",
+        body=summary,
+    )
+
+
+if __name__ == "__main__":
+    main()
