@@ -92,7 +92,7 @@ def analyze_stock(row, t_df: pd.DataFrame, latest_date: str) -> dict | None:
     signal_line = macd_line.ewm(span=9, adjust=False).mean()
     hist = macd_line - signal_line
 
-    if pd.isna(disp25.iloc[-2]) or pd.isna(ma5.iloc[-1]):
+    if pd.isna(disp25.iloc[-2]) or pd.isna(ma5.iloc[-1]) or pd.isna(ma25.iloc[-2]):
         return None
 
     threshold = get_threshold(row.Sector, row.Name)
@@ -127,7 +127,14 @@ def analyze_stock(row, t_df: pd.DataFrame, latest_date: str) -> dict | None:
     is_bullish_hold = (c > o) and (l >= prev_l * 0.995)
     candle_ok = is_long_lower_wick or is_bullish_hold
 
-    all_ok = oversold_2d and macd_shrinking and candle_ok
+    # 조건 ④: 엔벨로프 하단선 터치 후 재진입
+    env_dev = 1.0 - (threshold / 100.0)
+    lower_band = ma25 * env_dev
+    prev_lower = float(lower_band.iloc[-2])
+    curr_lower = float(lower_band.iloc[-1])
+    env_reentry = (prev_l <= prev_lower) and (c > curr_lower)
+
+    all_ok = oversold_2d and macd_shrinking and candle_ok and env_reentry
 
     buy1 = int(round(c))
     buy2 = int(round(c * 0.95))
@@ -141,20 +148,23 @@ def analyze_stock(row, t_df: pd.DataFrame, latest_date: str) -> dict | None:
     disp_curr = round(float(disp25.iloc[-1]), 2)
 
     if all_ok:
-        status = "매수 후보 (전 조건 충족)"
+        status = "매수 후보 (전 조건+엔벨로프 재진입)"
         priority_rank = 0
-    elif oversold_2d and macd_shrinking:
-        status = "대기 (캔들 대기)"
+    elif oversold_2d and macd_shrinking and env_reentry:
+        status = "대기 (엔벨로프 재진입 · 캔들 대기)"
         priority_rank = 1
+    elif oversold_2d and macd_shrinking:
+        status = "대기 (2일 과매도+MACD · 하단선/캔들 대기)"
+        priority_rank = 2
     elif oversold_2d:
         status = "관찰 (2일 과매도)"
-        priority_rank = 2
+        priority_rank = 3
     elif disp_curr <= threshold:
         status = f"초기 과매도 ({threshold}↓)"
-        priority_rank = 3
+        priority_rank = 4
     else:
         status = "과매도 근접"
-        priority_rank = 4
+        priority_rank = 5
 
     return {
         "Date": latest_date,
@@ -163,6 +173,8 @@ def analyze_stock(row, t_df: pd.DataFrame, latest_date: str) -> dict | None:
         "Sector": row.Sector,
         "Priority_Rank": priority_rank,
         "All_OK": all_ok,
+        "Env_Reentry": env_reentry,
+        "Env_Lower": int(round(curr_lower)),
         "Status": status,
         "Close(1차_50%)": buy1,
         "2차매수(-5%_25%)": buy2,
@@ -180,7 +192,7 @@ def analyze_stock(row, t_df: pd.DataFrame, latest_date: str) -> dict | None:
 
 
 def pick_top10_with_fallback(records: list[dict], target_n: int = TARGET_COUNT) -> list[dict]:
-    """우선순위(전조건충족 → 대기 → 관찰 → 초기과매도 → 근접) 및 이격도 깊은 순으로 상위 10개 추출"""
+    """우선순위 및 이격도 깊은 순으로 상위 10개 추출"""
     return sorted(records, key=lambda x: (x["Priority_Rank"], x["Disp_Gap"]))[:target_n]
 
 
@@ -193,6 +205,7 @@ def format_section(title: str, items: list[dict]) -> list[str]:
             f"2차:{item['2차매수(-5%_25%)']:,} | 3차:{item['3차매수(-10%_25%)']:,} | "
             f"손절:{item['전량손절(총시드-10%)']:,}\n"
             f"   익절:{item['1차익절(25일선/+2%↑)']:,} | "
+            f"하단선:{item['Env_Lower']:,} | "
             f"이격:{item['Disp25']}%({item['Disp25_Limit']:.0f}) | "
             f"거래대금:{item['20일평균거래대금(억)']}억"
         )
@@ -254,12 +267,10 @@ def main():
             if rec:
                 all_records.append(rec)
 
-    # 1그룹: 20일 평균 거래대금 1억 원 이상 TOP 10
     low_records = [r for r in all_records if r["20일평균거래대금(억)"] >= LOW_VALUE_EOK]
     top10_1eok = pick_top10_with_fallback(low_records, TARGET_COUNT)
     ok_1eok = sum(1 for r in low_records if r["All_OK"])
 
-    # 2그룹: 20일 평균 거래대금 10억 원 이상 TOP 10 (10개 미만 시 과매도 근접 순으로 채워 10개)
     high_records = [r for r in all_records if r["20일평균거래대금(억)"] >= HIGH_VALUE_EOK]
     top10_10eok = pick_top10_with_fallback(high_records, TARGET_COUNT)
     ok_10eok = sum(1 for r in high_records if r["All_OK"])
@@ -271,3 +282,44 @@ def main():
         csv_rows.append(row_copy)
     for item in top10_10eok:
         row_copy = dict(item)
+        row_copy["구분"] = f"거래대금 {HIGH_VALUE_EOK:g}억↑ TOP10"
+        csv_rows.append(row_copy)
+
+    csv_cols = [
+        "구분", "Date", "Code", "Name", "Sector", "Status", "Env_Reentry", "Env_Lower",
+        "Close(1차_50%)", "2차매수(-5%_25%)", "3차매수(-10%_25%)",
+        "전량손절(총시드-10%)", "1차익절(25일선/+2%↑)", "5일선(잔여추세)",
+        "Change(%)", "Disp25", "Disp25_Limit", "MACD_Hist", "20일평균거래대금(억)",
+    ]
+
+    lines = [
+        f"=== [코스피 25일 이격도+엔벨로프] {latest_date} 1억↑ / 10억↑ TOP 10 ===",
+        f"스캔: 보통주 {len(all_records)}개 (1억↑ {len(low_records)}개 / 10억↑ {len(high_records)}개)",
+        "",
+    ]
+    lines.extend(
+        format_section(
+            f"[1] 거래대금 {LOW_VALUE_EOK:g}억↑ TOP {len(top10_1eok)} (충족 {ok_1eok}개)",
+            top10_1eok,
+        )
+    )
+    lines.append("")
+    lines.extend(
+        format_section(
+            f"[2] 거래대금 {HIGH_VALUE_EOK:g}억↑ TOP {len(top10_10eok)} (충족 {ok_10eok}개)",
+            top10_10eok,
+        )
+    )
+
+    out_df = pd.DataFrame(csv_rows)[csv_cols] if csv_rows else pd.DataFrame(columns=csv_cols)
+    out_df.to_csv(f"{OUTPUT_DIR}/latest_candidates.csv", index=False, encoding="utf-8-sig")
+
+    summary_text = "\n".join(lines)
+    with open(f"{OUTPUT_DIR}/daily_report_summary.txt", "w", encoding="utf-8") as f:
+        f.write(summary_text)
+
+    print(summary_text)
+
+
+if __name__ == "__main__":
+    main()
