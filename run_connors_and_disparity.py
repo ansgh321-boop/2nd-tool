@@ -230,4 +230,4 @@ def select_lists(
                         "universe": universe_name,
                         "ticker": ticker,
                         "close": round(p1, 2),
-                        "disparity20_pct": round(
+                        "disparity20_pct": round(float(last["disparity20_pct"]), 2),
