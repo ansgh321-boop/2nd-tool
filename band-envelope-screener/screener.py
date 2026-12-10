@@ -26,17 +26,31 @@ class ScreenerConfig:
     lookback: int = 1         # 최근 N일 이내 발생 여부 (1 = 당일/최근 종가 기준)
 
 
+def _flatten_columns(df: pd.DataFrame) -> pd.DataFrame:
+    """yfinance가 MultiIndex 컬럼을 돌려줄 때 단일 컬럼명으로 정리합니다."""
+    if df is None or df.empty:
+        return pd.DataFrame()
+    out = df.copy()
+    if isinstance(out.columns, pd.MultiIndex):
+        out.columns = out.columns.get_level_values(0)
+    # 중복 컬럼명이 생기면 첫 번째 것만 사용
+    out = out.loc[:, ~out.columns.duplicated()].copy()
+    return out
+
+
 def compute_indicators(df: pd.DataFrame, cfg: ScreenerConfig) -> pd.DataFrame:
     """종가 기준 볼린저 밴드 및 엔벨로프 지표를 계산합니다."""
-    if df is None or df.empty or "Close" not in df.columns:
+    clean_df = _flatten_columns(df)
+    if clean_df.empty or "Close" not in clean_df.columns:
         return pd.DataFrame()
 
     cols = ["Open", "High", "Low", "Close", "Volume"]
-    data = df[cols].copy() if all(c in df.columns for c in cols) else df[["Close"]].copy()
+    data = clean_df[cols].copy() if all(c in clean_df.columns for c in cols) else clean_df[["Close"]].copy()
 
     if isinstance(data["Close"], pd.DataFrame):
         data["Close"] = data["Close"].iloc[:, 0]
 
+    data["Close"] = pd.to_numeric(data["Close"], errors="coerce")
     data = data.dropna(subset=["Close"]).copy()
     if len(data) < cfg.period + cfg.lookback:
         return pd.DataFrame()
@@ -59,17 +73,54 @@ def compute_indicators(df: pd.DataFrame, cfg: ScreenerConfig) -> pd.DataFrame:
     return data.dropna()
 
 
-def fetch_ohlcv(ticker: str, market: str = "KR", start: str = "2026-01-01") -> pd.DataFrame:
-    """시장에 따라 일봉 데이터를 가져옵니다."""
+def fetch_ohlcv(ticker: str, market: str = "US", start: str = "2026-01-01") -> pd.DataFrame:
+    """시장에 따라 최근 일봉 데이터를 가져옵니다."""
     market = market.upper()
     if market in {"KR", "KOSPI", "KOSDAQ"}:
         if fdr is None:
-            raise RuntimeError("FinanceDataReader가 설치되어 있지 않아 KR 데이터를 가져올 수 없습니다.")
+            raise RuntimeError("FinanceDataReader가 설치되어 있지 않습니다.")
         return fdr.DataReader(ticker, start=start)
     return yf.download(ticker, start=start, progress=False, auto_adjust=True)
 
 
-def screen_tickers(tickers: Iterable[str], cfg: ScreenerConfig, market: str = "KR") -> pd.DataFrame:
+def get_sp500_tickers_live() -> list[str]:
+    """실행 시점에 최신 S&P 500 종목 리스트를 불러옵니다."""
+    try:
+        tables = pd.read_html("https://en.wikipedia.org/wiki/List_of_S%26P_500_companies")
+        for tbl in tables:
+            if "Symbol" in tbl.columns:
+                syms = (
+                    tbl["Symbol"]
+                    .astype(str)
+                    .str.strip()
+                    .str.replace(".", "-", regex=False)
+                    .tolist()
+                )
+                syms = [s for s in syms if s and s != "nan"]
+                if len(syms) >= 400:
+                    return syms
+    except Exception as exc:
+        print(f"[WARN] 최신 S&P 500 목록 조회 실패, 백업 리스트 사용: {exc}")
+
+    return ["AAPL", "MSFT", "NVDA", "AMZN", "GOOGL", "META", "TSLA", "PLTR", "REGN", "ORCL"]
+
+
+def get_default_tickers(market: str) -> list[str]:
+    """시장별 최신 기본 종목 리스트를 반환합니다."""
+    m = market.upper()
+    if m in {"KR", "KOSPI", "KOSDAQ"}:
+        if fdr is not None:
+            try:
+                listing = fdr.StockListing("KRX")
+                if not listing.empty and "Code" in listing.columns:
+                    return listing["Code"].head(150).tolist()
+            except Exception as exc:
+                print(f"[WARN] KRX 목록 조회 실패, 기본 샘플 사용: {exc}")
+        return ["005930", "000660", "035420", "035720"]
+    return get_sp500_tickers_live()
+
+
+def screen_tickers(tickers: Iterable[str], cfg: ScreenerConfig, market: str = "US") -> pd.DataFrame:
     """종목 리스트를 순회하며 조건에 맞는 종목을 필터링합니다."""
     results: list[dict] = []
 
@@ -122,22 +173,8 @@ def screen_tickers(tickers: Iterable[str], cfg: ScreenerConfig, market: str = "K
     return pd.DataFrame(results).sort_values(["signal", "ticker"]).reset_index(drop=True)
 
 
-def get_default_tickers(market: str) -> list[str]:
-    """기본 샘플 종목 리스트를 반환합니다."""
-    if market.upper() in {"KR", "KOSPI", "KOSDAQ"}:
-        if fdr is not None:
-            try:
-                listing = fdr.StockListing("KRX")
-                if not listing.empty and "Code" in listing.columns:
-                    return listing["Code"].head(100).tolist()
-            except Exception as exc:
-                print(f"[WARN] KRX 종목 리스트 조회 실패, 기본 샘플 사용: {exc}")
-        return ["005930", "000660", "035420", "035720"]
-    return ["AAPL", "MSFT", "NVDA", "AMZN", "GOOGL", "META", "TSLA"]
-
-
 def send_email_report(df_signals: pd.DataFrame, market: str, csv_path: str) -> None:
-    """기존 다른 전략들과 동일한 시크릿 환경변수로 메일 리포트를 발송합니다."""
+    """기존 전략들과 동일한 시크릿 환경변수로 메일 리포트를 발송합니다."""
     gmail_user = os.getenv("GMAIL_USER")
     gmail_pw = os.getenv("GMAIL_APP_PASSWORD")
     recipient = os.getenv("RECIPIENT_EMAIL", gmail_user)
@@ -187,7 +224,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Bollinger Band + Envelope Screener")
     parser.add_argument(
         "--market",
-        default="KR",
+        default="US",
         type=str.upper,
         choices=["KR", "US"],
         help="시장 선택 (KR 또는 US)",
@@ -216,6 +253,7 @@ def main() -> None:
     )
 
     tickers = args.tickers if args.tickers else get_default_tickers(args.market)
+    print(f"[INFO] 스캔 대상 종목 수 ({args.market}): {len(tickers)}개")
     df_signals = screen_tickers(tickers, cfg, market=args.market)
 
     output_dir = os.path.dirname(args.output)
