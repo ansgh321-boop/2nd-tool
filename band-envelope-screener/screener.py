@@ -85,8 +85,18 @@ def fetch_ohlcv(ticker: str, market: str = "US", start: str = "2026-01-01") -> p
 
 def get_sp500_tickers_live() -> list[str]:
     """실행 시점에 최신 S&P 500 종목 리스트를 불러옵니다."""
+    import urllib.request
+
+    url = "https://en.wikipedia.org/wiki/List_of_S%26P_500_companies"
     try:
-        tables = pd.read_html("https://en.wikipedia.org/wiki/List_of_S%26P_500_companies")
+        req = urllib.request.Request(
+            url,
+            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
+        )
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            html_text = resp.read().decode("utf-8", errors="ignore")
+
+        tables = pd.read_html(html_text)
         for tbl in tables:
             if "Symbol" in tbl.columns:
                 syms = (
@@ -103,7 +113,6 @@ def get_sp500_tickers_live() -> list[str]:
         print(f"[WARN] 최신 S&P 500 목록 조회 실패, 백업 리스트 사용: {exc}")
 
     return ["AAPL", "MSFT", "NVDA", "AMZN", "GOOGL", "META", "TSLA", "PLTR", "REGN", "ORCL"]
-
 
 def get_default_tickers(market: str) -> list[str]:
     """시장별 최신 기본 종목 리스트를 반환합니다."""
