@@ -196,11 +196,46 @@ def format_section(title: str, items: list[dict]) -> list[str]:
 
 def main():
     os.makedirs(OUTPUT_DIR, exist_ok=True)
-    universe_df = get_kospi_all_universe()
-    total_stocks = len(universe_df)
+    def get_kospi_all_universe() -> pd.DataFrame:
+    """코스피 보통주 전 종목 목록과 업종(Sector)을 불러옵니다."""
+    try:
+        krx = fdr.StockListing("KOSPI")
+    except Exception:
+        krx_all = fdr.StockListing("KRX")
+        krx = krx_all[krx_all.get("Market", "") == "KOSPI"].copy()
 
-    all_records = []
-    latest_date = pd.Timestamp.now(tz="Asia/Seoul").strftime("%Y-%m-%d")
+    krx["Code"] = krx["Code"].astype(str).str.zfill(6)
+    krx = krx[krx["Code"].str.endswith("0")].copy()
+
+    if "Marcap" in krx.columns:
+        krx = krx.sort_values(by="Marcap", ascending=False)
+
+    sector_map = {}
+    try:
+        desc = fdr.StockListing("KRX-DESC")
+        if "Code" in desc.columns and "Sector" in desc.columns:
+            desc["Code"] = desc["Code"].astype(str).str.zfill(6)
+            sector_map = dict(zip(desc["Code"], desc["Sector"].fillna("기타")))
+    except Exception:
+        pass
+
+    fallback_col = "Sector" if "Sector" in krx.columns else ("Dept" if "Dept" in krx.columns else None)
+    sectors = []
+    for row in krx.itertuples(index=False):
+        sec = sector_map.get(row.Code, "")
+        if not sec and fallback_col:
+            sec = getattr(row, fallback_col, "기타")
+        sectors.append(str(sec).strip() if pd.notna(sec) and str(sec).strip() else "기타")
+
+    result = pd.DataFrame({
+        "Code": krx["Code"].values,
+        "Ticker": (krx["Code"] + ".KS").values,
+        "Name": krx["Name"].astype(str).str.strip().values,
+        "Sector": sectors,
+    }).reset_index(drop=True)
+
+    print(f"코스피 보통주 전 종목 스캔 대상 로드 완료: 총 {len(result)}개")
+    return result
 
     for start in range(0, total_stocks, CHUNK_SIZE):
         end = min(start + CHUNK_SIZE, total_stocks)
