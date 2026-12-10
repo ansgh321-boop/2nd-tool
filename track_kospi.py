@@ -5,14 +5,14 @@ import requests
 import pandas as pd
 import yfinance as yf
 
-MA_WINDOW = 25          # 25일 이동평균선
+MA_WINDOW = 25          # 기준 이동평균선 (25일선)
 LOW_VALUE_EOK = 1.0     # 1그룹 기준: 20일 평균 거래대금 1억 원 이상
 HIGH_VALUE_EOK = 10.0   # 2그룹 기준: 20일 평균 거래대금 10억 원 이상
 TARGET_COUNT = 10       # 각 그룹별 추출 종목 수 (상위 10개)
 CHUNK_SIZE = 50
 OUTPUT_DIR = "data_kospi"
 
-# 변동성 큰 업종 키워드 → 25일 이격도 80 이하 적용 (그 외 업종은 85 이하)
+# 엔벨로프 편차율 산출용 업종 키워드 (고변동성 20% 편차 / 일반 15% 편차; 이격도 기준선은 추천 필터 제외·참고용)
 HIGH_VOL_KEYWORDS = [
     "반도체", "전기전자", "전자", "소프트웨어", "인터넷", "게임", "엔터", "미디어",
     "의약품", "제약", "바이오", "헬스케어", "의료", "2차전지", "배터리", "화학",
@@ -20,7 +20,6 @@ HIGH_VOL_KEYWORDS = [
     "하이닉스", "에코프로", "한미반도체", "셀트리온", "카카오", "NAVER", "크래프톤",
 ]
 
-# 외부 목록 수집 실패 시 비상용 코스피 주요 보통주 백업 목록
 FALLBACK_KOSPI_CODES = [
     ("005930", "삼성전자"), ("000660", "SK하이닉스"), ("373220", "LG에너지솔루션"),
     ("207940", "삼성바이오로직스"), ("005380", "현대차"), ("000270", "기아"),
@@ -35,10 +34,8 @@ FALLBACK_KOSPI_CODES = [
 
 
 def get_kospi_all_universe() -> pd.DataFrame:
-    """KRX 로그인 없이 코스피 보통주 전 종목 목록을 불러옵니다 (실패 시 백업 목록 사용)."""
     headers = {"User-Agent": "Mozilla/5.0"}
 
-    # 1차 시도: KRX KIND 상장법인 목록
     try:
         kind_url = "https://kind.krx.co.kr/corpgeneral/corpList.do?method=download&searchType=13&marketType=stockMkt"
         resp = requests.get(kind_url, headers=headers, timeout=15)
@@ -65,7 +62,6 @@ def get_kospi_all_universe() -> pd.DataFrame:
     except Exception as e:
         print(f"KIND 목록 조회 실패({e}), 네이버 금융 목록으로 전환합니다.")
 
-    # 2차 시도: 네이버 금융 시가총액 페이지
     try:
         rows = []
         seen_codes = set()
@@ -99,7 +95,6 @@ def get_kospi_all_universe() -> pd.DataFrame:
     except Exception as e:
         print(f"네이버 목록 조회 실패({e}), 백업 목록으로 전환합니다.")
 
-    # 3차 백업: 기본 코스피 주요 종목
     result = pd.DataFrame([
         {"Code": c, "Ticker": f"{c}.KS", "Name": n, "Sector": "기타"}
         for c, n in FALLBACK_KOSPI_CODES
@@ -108,7 +103,8 @@ def get_kospi_all_universe() -> pd.DataFrame:
     return result
 
 
-def get_threshold(sector: str, name: str) -> float:
+def get_ref_threshold(sector: str, name: str) -> float:
+    """참고용 이격도 기준선 및 엔벨로프 편차율(1 - 기준/100) 산출용 기준치"""
     text = f"{sector} {name}"
     if any(kw in text for kw in HIGH_VOL_KEYWORDS):
         return 80.0
@@ -122,7 +118,6 @@ def analyze_stock(row, t_df: pd.DataFrame, latest_date: str) -> dict | None:
     close = t_df["Close"]
     volume = t_df["Volume"]
 
-    # 최근 20거래일 평균 거래대금(억 원)
     trading_value_eok = (close * volume) / 1e8
     avg_value_20d = float(trading_value_eok.rolling(window=20).mean().iloc[-1])
     if pd.isna(avg_value_20d):
@@ -141,20 +136,14 @@ def analyze_stock(row, t_df: pd.DataFrame, latest_date: str) -> dict | None:
     if pd.isna(disp25.iloc[-2]) or pd.isna(ma5.iloc[-1]) or pd.isna(ma25.iloc[-2]):
         return None
 
-    threshold = get_threshold(row.Sector, row.Name)
+    ref_threshold = get_ref_threshold(row.Sector, row.Name)
 
-    # 조건 ①: 25일 이격도 2거래일 연속 과매도 (고변동성 80 / 일반 85)
-    oversold_2d = (
-        disp25.iloc[-2] <= threshold
-        and disp25.iloc[-1] <= threshold
-    )
+    # 1단계: 엔벨로프 하단선 터치 후 재진입
+    env_dev = 1.0 - (ref_threshold / 100.0)
+    lower_band = ma25 * env_dev
+    prev_lower = float(lower_band.iloc[-2])
+    curr_lower = float(lower_band.iloc[-1])
 
-    # 조건 ②: MACD 음수 히스토그램 축소
-    hist_curr = float(hist.iloc[-1])
-    hist_prev = float(hist.iloc[-2])
-    macd_shrinking = (hist_curr < 0) and (hist_curr > hist_prev)
-
-    # 조건 ③: 하락 멈춤 캔들
     o = float(t_df["Open"].iloc[-1])
     h = float(t_df["High"].iloc[-1])
     l = float(t_df["Low"].iloc[-1])
@@ -162,6 +151,15 @@ def analyze_stock(row, t_df: pd.DataFrame, latest_date: str) -> dict | None:
     prev_l = float(t_df["Low"].iloc[-2])
     prev_c = float(close.iloc[-2])
 
+    touched_prev = prev_l <= prev_lower
+    env_reentry = touched_prev and (c > curr_lower)
+
+    # 2단계: MACD 음수 히스토그램 축소
+    hist_curr = float(hist.iloc[-1])
+    hist_prev = float(hist.iloc[-2])
+    macd_shrinking = (hist_curr < 0) and (hist_curr > hist_prev)
+
+    # 3단계: 하락 멈춤 캔들
     candle_range = h - l
     lower_wick = min(o, c) - l
     body = abs(c - o)
@@ -173,14 +171,8 @@ def analyze_stock(row, t_df: pd.DataFrame, latest_date: str) -> dict | None:
     is_bullish_hold = (c > o) and (l >= prev_l * 0.995)
     candle_ok = is_long_lower_wick or is_bullish_hold
 
-    # 조건 ④: 엔벨로프 하단선 터치 후 재진입
-    env_dev = 1.0 - (threshold / 100.0)
-    lower_band = ma25 * env_dev
-    prev_lower = float(lower_band.iloc[-2])
-    curr_lower = float(lower_band.iloc[-1])
-    env_reentry = (prev_l <= prev_lower) and (c > curr_lower)
-
-    all_ok = oversold_2d and macd_shrinking and candle_ok and env_reentry
+    # 과매도 기준선은 추천 필터에서 제외하고, 재진입 → MACD 축소 + 캔들 기준으로 판별
+    all_ok = env_reentry and macd_shrinking and candle_ok
 
     buy1 = int(round(c))
     buy2 = int(round(c * 0.95))
@@ -192,24 +184,25 @@ def analyze_stock(row, t_df: pd.DataFrame, latest_date: str) -> dict | None:
     tp1 = int(round(max(ma25_val, c * 1.02)))
     change_pct = round(((c - prev_c) / prev_c) * 100, 2)
     disp_curr = round(float(disp25.iloc[-1]), 2)
+    gap_vs_lower = round(((c - curr_lower) / curr_lower) * 100, 2)
 
     if all_ok:
-        status = "매수 후보 (전 조건+엔벨로프 재진입)"
+        status = "매수 후보 (하단선 재진입+MACD+캔들)"
         priority_rank = 0
-    elif oversold_2d and macd_shrinking and env_reentry:
-        status = "대기 (엔벨로프 재진입 · 캔들 대기)"
+    elif env_reentry and macd_shrinking:
+        status = "대기 (하단선 재진입+MACD · 캔들 대기)"
         priority_rank = 1
-    elif oversold_2d and macd_shrinking:
-        status = "대기 (2일 과매도+MACD · 하단선/캔들 대기)"
+    elif env_reentry:
+        status = "대기 (하단선 재진입 · MACD/캔들 대기)"
         priority_rank = 2
-    elif oversold_2d:
-        status = "관찰 (2일 과매도)"
+    elif touched_prev or c <= curr_lower:
+        status = "관찰 (하단선 터치/이탈 · 재진입 대기)"
         priority_rank = 3
-    elif disp_curr <= threshold:
-        status = f"초기 과매도 ({threshold}↓)"
+    elif macd_shrinking:
+        status = "관찰 (MACD 음수 축소 · 하단선 대기)"
         priority_rank = 4
     else:
-        status = "과매도 근접"
+        status = "밴드 내 추세 (참고용)"
         priority_rank = 5
 
     return {
@@ -220,7 +213,8 @@ def analyze_stock(row, t_df: pd.DataFrame, latest_date: str) -> dict | None:
         "Priority_Rank": priority_rank,
         "All_OK": all_ok,
         "Env_Reentry": env_reentry,
-        "Env_Lower": int(round(curr_lower)),
+        "MACD_Shrinking": macd_shrinking,
+        "Candle_OK": candle_ok,
         "Status": status,
         "Close(1차_50%)": buy1,
         "2차매수(-5%_25%)": buy2,
@@ -228,18 +222,19 @@ def analyze_stock(row, t_df: pd.DataFrame, latest_date: str) -> dict | None:
         "전량손절(총시드-10%)": stop_loss,
         "1차익절(25일선/+2%↑)": tp1,
         "5일선(잔여추세)": int(round(ma5_val)),
+        "Env_Lower": int(round(curr_lower)),
+        "Gap_vs_Lower(%)": gap_vs_lower,
         "Change(%)": change_pct,
-        "Disp25": disp_curr,
-        "Disp25_Limit": threshold,
-        "Disp_Gap": round(disp_curr - threshold, 2),
+        "Disp25_Ref": disp_curr,
+        "Disp25_Ref_Limit": ref_threshold,
         "MACD_Hist": round(hist_curr, 2),
         "20일평균거래대금(억)": round(avg_value_20d, 1),
     }
 
 
-def pick_top10_with_fallback(records: list[dict], target_n: int = TARGET_COUNT) -> list[dict]:
-    """우선순위 및 이격도 깊은 순으로 상위 10개 추출"""
-    return sorted(records, key=lambda x: (x["Priority_Rank"], x["Disp_Gap"]))[:target_n]
+def pick_top10(records: list[dict], target_n: int = TARGET_COUNT) -> list[dict]:
+    """하단선 재진입·MACD·캔들 우선순위 및 하단선 근접/괴리 순으로 상위 10개 추출 (이격도 기준선 필터 미적용)"""
+    return sorted(records, key=lambda x: (x["Priority_Rank"], x["Gap_vs_Lower(%)"]))[:target_n]
 
 
 def format_section(title: str, items: list[dict]) -> list[str]:
@@ -251,8 +246,8 @@ def format_section(title: str, items: list[dict]) -> list[str]:
             f"2차:{item['2차매수(-5%_25%)']:,} | 3차:{item['3차매수(-10%_25%)']:,} | "
             f"손절:{item['전량손절(총시드-10%)']:,}\n"
             f"   익절:{item['1차익절(25일선/+2%↑)']:,} | "
-            f"하단선:{item['Env_Lower']:,} | "
-            f"이격:{item['Disp25']}%({item['Disp25_Limit']:.0f}) | "
+            f"하단선:{item['Env_Lower']:,}({item['Gap_vs_Lower(%)']:+.1f}%) | "
+            f"[참고]이격:{item['Disp25_Ref']}%({item['Disp25_Ref_Limit']:.0f}) | "
             f"거래대금:{item['20일평균거래대금(억)']}억"
         )
     return sec_lines
@@ -314,11 +309,11 @@ def main():
                 all_records.append(rec)
 
     low_records = [r for r in all_records if r["20일평균거래대금(억)"] >= LOW_VALUE_EOK]
-    top10_1eok = pick_top10_with_fallback(low_records, TARGET_COUNT)
+    top10_1eok = pick_top10(low_records, TARGET_COUNT)
     ok_1eok = sum(1 for r in low_records if r["All_OK"])
 
     high_records = [r for r in all_records if r["20일평균거래대금(억)"] >= HIGH_VALUE_EOK]
-    top10_10eok = pick_top10_with_fallback(high_records, TARGET_COUNT)
+    top10_10eok = pick_top10(high_records, TARGET_COUNT)
     ok_10eok = sum(1 for r in high_records if r["All_OK"])
 
     csv_rows = []
@@ -332,14 +327,17 @@ def main():
         csv_rows.append(row_copy)
 
     csv_cols = [
-        "구분", "Date", "Code", "Name", "Sector", "Status", "Env_Reentry", "Env_Lower",
+        "구분", "Date", "Code", "Name", "Sector", "Status",
+        "Env_Reentry", "MACD_Shrinking", "Candle_OK",
         "Close(1차_50%)", "2차매수(-5%_25%)", "3차매수(-10%_25%)",
         "전량손절(총시드-10%)", "1차익절(25일선/+2%↑)", "5일선(잔여추세)",
-        "Change(%)", "Disp25", "Disp25_Limit", "MACD_Hist", "20일평균거래대금(억)",
+        "Env_Lower", "Gap_vs_Lower(%)", "Change(%)",
+        "Disp25_Ref", "Disp25_Ref_Limit", "MACD_Hist", "20일평균거래대금(억)",
     ]
 
     lines = [
-        f"=== [코스피 25일 이격도+엔벨로프] {latest_date} 1억↑ / 10억↑ TOP 10 ===",
+        f"=== [코스피 엔벨로프 재진입+MACD+캔들] {latest_date} 1억↑ / 10억↑ TOP 10 ===",
+        "기준: 엔벨로프 하단선 터치 후 재진입 → MACD 음수 축소 + 하락 멈춤 캔들 (이격도 기준선은 참고용)",
         f"스캔: 보통주 {len(all_records)}개 (1억↑ {len(low_records)}개 / 10억↑ {len(high_records)}개)",
         "",
     ]
