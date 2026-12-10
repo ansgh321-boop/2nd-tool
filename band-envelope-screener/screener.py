@@ -4,7 +4,10 @@ import argparse
 from dataclasses import dataclass
 from typing import Iterable
 
-try: import FinanceDataReader as fdr except ImportError: fdr = None
+try:
+    import FinanceDataReader as fdr
+except ImportError:
+    fdr = None
 import numpy as np
 import pandas as pd
 import yfinance as yf
