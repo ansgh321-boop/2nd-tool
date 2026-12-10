@@ -1,11 +1,11 @@
 ﻿Date,Ticker,Name,Sector,Status,Close,Change(%),RS_Rank,From_52W_High(%),From_52W_Low(%),MA50,MA150,MA200,VCP_Sign
-2026-12-10,PTC,PTC Inc.,Information Technology,최우선 후보 (트렌드 + VCP 수축),196.49,-0.18,99.4,-0.33,81.1,193.1,154.65,152.45,True
-2026-12-10,MTD,Mettler Toledo,Health Care,최우선 후보 (트렌드 + VCP 수축),1680.41,-1.89,97.8,-6.98,64.25,1665.83,1417.17,1381.33,True
-2026-12-10,PLTR,Palantir Technologies,Information Technology,최우선 후보 (트렌드 + VCP 수축),185.22,-1.69,97.4,-13.02,74.13,181.39,160.32,156.66,True
-2026-12-10,LH,Labcorp,Health Care,최우선 후보 (트렌드 + VCP 수축),378.02,-2.16,96.6,-2.78,55.74,350.53,311.09,299.85,True
-2026-12-10,ADP,Automatic Data Processing,Industrials,최우선 후보 (트렌드 + VCP 수축),316.82,-1.58,96.2,-3.18,70.74,297.62,264.44,249.25,True
-2026-12-10,ABNB,Airbnb,Consumer Discretionary,최우선 후보 (트렌드 + VCP 수축),185.35,-2.23,95.8,-6.32,60.44,174.72,160.92,154.16,True
-2026-12-10,TYL,Tyler Technologies,Information Technology,최우선 후보 (트렌드 + VCP 수축),415.71,-1.58,95.2,-11.55,53.56,390.92,343.59,343.32,True
-2026-12-10,VLTO,Veralto,Industrials,최우선 후보 (트렌드 + VCP 수축),115.53,-2.35,95.0,-5.3,44.77,110.32,97.87,95.85,True
-2026-12-10,A,Agilent Technologies,Health Care,최우선 후보 (트렌드 + VCP 수축),177.7,-2.76,94.4,-5.98,64.56,175.72,151.33,142.3,True
-2026-12-10,MCK,McKesson,Health Care,최우선 후보 (트렌드 + VCP 수축),1068.85,-0.42,94.0,-4.61,48.15,1022.99,889.27,886.12,True
+2026-12-10,PTC,PTC Inc.,Information Technology,최우선 후보 (트렌드 + VCP 수축),196.4,-0.23,99.4,-0.38,81.01,193.1,154.65,152.45,True
+2026-12-10,MTD,Mettler Toledo,Health Care,최우선 후보 (트렌드 + VCP 수축),1673.59,-2.28,97.8,-7.36,63.59,1665.69,1417.12,1381.3,True
+2026-12-10,PLTR,Palantir Technologies,Information Technology,최우선 후보 (트렌드 + VCP 수축),183.08,-2.83,97.2,-14.02,72.12,181.35,160.31,156.65,True
+2026-12-10,LH,Labcorp,Health Care,최우선 후보 (트렌드 + VCP 수축),377.19,-2.38,96.6,-2.99,55.4,350.51,311.08,299.85,True
+2026-12-10,ADP,Automatic Data Processing,Industrials,최우선 후보 (트렌드 + VCP 수축),315.55,-1.97,96.0,-3.57,70.06,297.6,264.43,249.25,True
+2026-12-10,TYL,Tyler Technologies,Information Technology,최우선 후보 (트렌드 + VCP 수축),418.54,-0.91,95.8,-10.94,54.61,390.98,343.61,343.34,True
+2026-12-10,VLTO,Veralto,Industrials,최우선 후보 (트렌드 + VCP 수축),115.84,-2.09,95.6,-5.05,45.15,110.33,97.87,95.85,True
+2026-12-10,MCK,McKesson,Health Care,최우선 후보 (트렌드 + VCP 수축),1074.49,0.1,94.6,-4.11,48.93,1023.1,889.31,886.15,True
+2026-12-10,A,Agilent Technologies,Health Care,최우선 후보 (트렌드 + VCP 수축),176.95,-3.17,94.4,-6.37,63.87,175.71,151.32,142.3,True
+2026-12-10,MA,Mastercard,Financials,최우선 후보 (트렌드 + VCP 수축),663.54,-1.94,93.6,-2.73,43.3,632.72,568.43,552.32,True
