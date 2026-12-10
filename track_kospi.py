@@ -1,7 +1,9 @@
 import os
+import re
+from io import StringIO
+import requests
 import pandas as pd
 import yfinance as yf
-import FinanceDataReader as fdr
 
 MA_WINDOW = 25          # 25일 이동평균선
 LOW_VALUE_EOK = 1.0     # 1그룹 기준: 20일 평균 거래대금 1억 원 이상
@@ -15,48 +17,52 @@ HIGH_VOL_KEYWORDS = [
     "반도체", "전기전자", "전자", "소프트웨어", "인터넷", "게임", "엔터", "미디어",
     "의약품", "제약", "바이오", "헬스케어", "의료", "2차전지", "배터리", "화학",
     "IT", "통신장비", "로봇", "방산", "우주", "항공", "신재생", "태양광",
+    "하이닉스", "에코프로", "한미반도체", "셀트리온", "카카오", "NAVER", "크래프톤",
 ]
 
 
 def get_kospi_all_universe() -> pd.DataFrame:
-    """코스피 보통주 전 종목 목록과 업종(Sector)을 불러옵니다."""
-    try:
-        krx = fdr.StockListing("KOSPI")
-    except Exception:
-        krx_all = fdr.StockListing("KRX")
-        krx = krx_all[krx_all.get("Market", "") == "KOSPI"].copy()
+    """네이버 금융 시가총액 순위 페이지에서 코스피 보통주 전 종목을 가져옵니다 (KRX 404 우회)."""
+    headers = {"User-Agent": "Mozilla/5.0"}
+    rows = []
+    seen_codes = set()
 
-    krx["Code"] = krx["Code"].astype(str).str.zfill(6)
+    for page in range(1, 50):
+        url = f"https://finance.naver.com/sise/sise_market_sum.naver?sosok=0&page={page}"
+        resp = requests.get(url, headers=headers, timeout=15)
+        resp.encoding = "euc-kr"
+        html = resp.text
 
-    # 우선주/스팩 제외 (보통주는 보통 코드가 '0'으로 끝남)
-    krx = krx[krx["Code"].str.endswith("0")].copy()
+        # 종목 링크(code=005930)와 종목명 직접 추출
+        matches = re.findall(r'href="/item/main\.naver\?code=(\d{6})"[^>]*>([^<]+)</a>', html)
+        if not matches:
+            break
 
-    if "Marcap" in krx.columns:
-        krx = krx.sort_values(by="Marcap", ascending=False)
+        added_in_page = 0
+        for code, name in matches:
+            name = name.strip()
+            if not name or code in seen_codes:
+                continue
+            seen_codes.add(code)
+            added_in_page += 1
 
-    sector_map = {}
-    try:
-        desc = fdr.StockListing("KRX-DESC")
-        if "Code" in desc.columns and "Sector" in desc.columns:
-            desc["Code"] = desc["Code"].astype(str).str.zfill(6)
-            sector_map = dict(zip(desc["Code"], desc["Sector"].fillna("기타")))
-    except Exception:
-        pass
+            # 우선주/스팩 제외 (보통주는 보통 코드가 '0'으로 끝남)
+            if not code.endswith("0") or "스팩" in name:
+                continue
 
-    fallback_col = "Sector" if "Sector" in krx.columns else ("Dept" if "Dept" in krx.columns else None)
-    sectors = []
-    for row in krx.itertuples(index=False):
-        sec = sector_map.get(row.Code, "")
-        if not sec and fallback_col:
-            sec = getattr(row, fallback_col, "기타")
-        sectors.append(str(sec).strip() if pd.notna(sec) and str(sec).strip() else "기타")
+            rows.append({
+                "Code": code,
+                "Ticker": f"{code}.KS",
+                "Name": name,
+                "Sector": "기타",
+            })
 
-    result = pd.DataFrame({
-        "Code": krx["Code"].values,
-        "Ticker": (krx["Code"] + ".KS").values,
-        "Name": krx["Name"].astype(str).str.strip().values,
-        "Sector": sectors,
-    }).reset_index(drop=True)
+        if added_in_page == 0:
+            break
+
+    result = pd.DataFrame(rows).reset_index(drop=True)
+    if result.empty:
+        raise RuntimeError("코스피 종목 목록 수집에 실패했습니다.")
 
     print(f"코스피 보통주 전 종목 스캔 대상 로드 완료: 총 {len(result)}개")
     return result
