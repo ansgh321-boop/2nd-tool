@@ -36,7 +36,3 @@ def get_kospi_all_universe() -> pd.DataFrame:
 
     print(f"코스피 보통주 전 종목 스캔 대상 로드 완료: 총 {len(result)}개")
     return result
-        raise RuntimeError("코스피 종목 목록 수집에 실패했습니다.")
-
-    print(f"코스피 보통주 전 종목 스캔 대상 로드 완료: 총 {len(result)}개")
-    return result
