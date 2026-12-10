@@ -3,9 +3,10 @@ import pandas as pd
 import yfinance as yf
 import FinanceDataReader as fdr
 
-MA_WINDOW = 25              # 25일 이동평균선
-MIN_AVG_VALUE_EOK = 10.0    # 필터 기준: 20일 평균 거래대금 10억 원 이상
-TARGET_COUNT = 10           # 각 그룹별 추출 종목 수
+MA_WINDOW = 25          # 25일 이동평균선
+LOW_VALUE_EOK = 1.0     # 1그룹 기준: 20일 평균 거래대금 1억 원 이상
+HIGH_VALUE_EOK = 10.0   # 2그룹 기준: 20일 평균 거래대금 10억 원 이상
+TARGET_COUNT = 10       # 각 그룹별 추출 종목 수 (상위 10개)
 CHUNK_SIZE = 50
 OUTPUT_DIR = "data_kospi"
 
@@ -70,7 +71,7 @@ def analyze_stock(row, t_df: pd.DataFrame, latest_date: str) -> dict | None:
     close = t_df["Close"]
     volume = t_df["Volume"]
 
-    # 최근 20거래일 평균 거래대금(억 원) 계산 (제외하지 않고 모두 기록)
+    # 최근 20거래일 평균 거래대금(억 원)
     trading_value_eok = (close * volume) / 1e8
     avg_value_20d = float(trading_value_eok.rolling(window=20).mean().iloc[-1])
     if pd.isna(avg_value_20d):
@@ -108,7 +109,7 @@ def analyze_stock(row, t_df: pd.DataFrame, latest_date: str) -> dict | None:
     l = float(t_df["Low"].iloc[-1])
     c = float(close.iloc[-1])
     prev_l = float(t_df["Low"].iloc[-2])
-    prev_c = float(t_df["Close"].iloc[-2])
+    prev_c = float(close.iloc[-2])
 
     candle_range = h - l
     lower_wick = min(o, c) - l
@@ -173,6 +174,11 @@ def analyze_stock(row, t_df: pd.DataFrame, latest_date: str) -> dict | None:
     }
 
 
+def pick_top10_with_fallback(records: list[dict], target_n: int = TARGET_COUNT) -> list[dict]:
+    """우선순위(전조건충족 → 대기 → 관찰 → 초기과매도 → 근접) 및 이격도 깊은 순으로 상위 10개 추출"""
+    return sorted(records, key=lambda x: (x["Priority_Rank"], x["Disp_Gap"]))[:target_n]
+
+
 def format_section(title: str, items: list[dict]) -> list[str]:
     sec_lines = [title]
     for idx, item in enumerate(items, 1):
@@ -186,3 +192,118 @@ def format_section(title: str, items: list[dict]) -> list[str]:
             f"거래대금:{item['20일평균거래대금(억)']}억"
         )
     return sec_lines
+
+
+def main():
+    os.makedirs(OUTPUT_DIR, exist_ok=True)
+    universe_df = get_kospi_all_universe()
+    total_stocks = len(universe_df)
+
+    all_records = []
+    latest_date = pd.Timestamp.now(tz="Asia/Seoul").strftime("%Y-%m-%d")
+
+    for start in range(0, total_stocks, CHUNK_SIZE):
+        end = min(start + CHUNK_SIZE, total_stocks)
+        chunk_df = universe_df.iloc[start:end]
+        tickers = chunk_df["Ticker"].tolist()
+        print(f"코스피 전 종목 데이터 분석 중: {start + 1} ~ {end}번")
+
+        try:
+            data = yf.download(
+                tickers,
+                period="4mo",
+                interval="1d",
+                auto_adjust=True,
+                progress=False,
+                threads=True,
+            )
+        except Exception as e:
+            print(f"청크 다운로드 오류 건너뜀: {e}")
+            continue
+
+        if data is None or data.empty:
+            continue
+
+        latest_date = data.index.max().strftime("%Y-%m-%d")
+        is_multi = isinstance(data.columns, pd.MultiIndex)
+
+        for row in chunk_df.itertuples(index=False):
+            ticker = row.Ticker
+            try:
+                if is_multi:
+                    if ticker not in data["Close"].columns:
+                        continue
+                    t_df = pd.DataFrame({
+                        "Open": data["Open"][ticker],
+                        "High": data["High"][ticker],
+                        "Low": data["Low"][ticker],
+                        "Close": data["Close"][ticker],
+                        "Volume": data["Volume"][ticker],
+                    }).dropna()
+                else:
+                    t_df = data[["Open", "High", "Low", "Close", "Volume"]].dropna()
+            except Exception:
+                continue
+
+            rec = analyze_stock(row, t_df, latest_date)
+            if rec:
+                all_records.append(rec)
+
+    # 1그룹: 20일 평균 거래대금 1억 원 이상 TOP 10
+    low_records = [r for r in all_records if r["20일평균거래대금(억)"] >= LOW_VALUE_EOK]
+    top10_1eok = pick_top10_with_fallback(low_records, TARGET_COUNT)
+    ok_1eok = sum(1 for r in low_records if r["All_OK"])
+
+    # 2그룹: 20일 평균 거래대금 10억 원 이상 TOP 10 (10개 미만 시 과매도 근접 순으로 채워 10개)
+    high_records = [r for r in all_records if r["20일평균거래대금(억)"] >= HIGH_VALUE_EOK]
+    top10_10eok = pick_top10_with_fallback(high_records, TARGET_COUNT)
+    ok_10eok = sum(1 for r in high_records if r["All_OK"])
+
+    csv_rows = []
+    for item in top10_1eok:
+        row_copy = dict(item)
+        row_copy["구분"] = f"거래대금 {LOW_VALUE_EOK:g}억↑ TOP10"
+        csv_rows.append(row_copy)
+    for item in top10_10eok:
+        row_copy = dict(item)
+        row_copy["구분"] = f"거래대금 {HIGH_VALUE_EOK:g}억↑ TOP10"
+        csv_rows.append(row_copy)
+
+    csv_cols = [
+        "구분", "Date", "Code", "Name", "Sector", "Status",
+        "Close(1차_50%)", "2차매수(-5%_25%)", "3차매수(-10%_25%)",
+        "전량손절(총시드-10%)", "1차익절(25일선/+2%↑)", "5일선(잔여추세)",
+        "Change(%)", "Disp25", "Disp25_Limit", "MACD_Hist", "20일평균거래대금(억)",
+    ]
+
+    lines = [
+        f"=== [코스피 25일 이격도] {latest_date} 1억↑ / 10억↑ TOP 10 ===",
+        f"스캔: 보통주 {len(all_records)}개 (1억↑ {len(low_records)}개 / 10억↑ {len(high_records)}개)",
+        "",
+    ]
+    lines.extend(
+        format_section(
+            f"[1] 거래대금 {LOW_VALUE_EOK:g}억↑ TOP {len(top10_1eok)} (충족 {ok_1eok}개)",
+            top10_1eok,
+        )
+    )
+    lines.append("")
+    lines.extend(
+        format_section(
+            f"[2] 거래대금 {HIGH_VALUE_EOK:g}억↑ TOP {len(top10_10eok)} (충족 {ok_10eok}개)",
+            top10_10eok,
+        )
+    )
+
+    out_df = pd.DataFrame(csv_rows)[csv_cols] if csv_rows else pd.DataFrame(columns=csv_cols)
+    out_df.to_csv(f"{OUTPUT_DIR}/latest_candidates.csv", index=False, encoding="utf-8-sig")
+
+    summary_text = "\n".join(lines)
+    with open(f"{OUTPUT_DIR}/daily_report_summary.txt", "w", encoding="utf-8") as f:
+        f.write(summary_text)
+
+    print(summary_text)
+
+
+if __name__ == "__main__":
+    main()
