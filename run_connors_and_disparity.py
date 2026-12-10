@@ -15,10 +15,36 @@ import requests
 import yfinance as yf
 
 
+DEFAULT_R2K_FALLBACK = [
+    "SMCI", "IONQ", "RKLB", "SOUN", "CVNA", "UPST", "HIMS", "ASTS", "LUNR", "JOBY",
+    "ACHR", "MARA", "RIOT", "CLSK", "CORT", "TGTX", "SMMT", "CRNX", "KRYS", "ALKS",
+    "FTAI", "CRS", "MOD", "FIX", "INSM", "PCVX", "RVMD", "HALO", "EXLS", "ENSG",
+    "BBIO", "RGEN", "MMSI", "CARG", "BLBD", "GDDY", "SWX", "CHDN", "MATX", "SPXC",
+    "ATMU", "PRCT", "TMDX", "VRT", "CELH", "DUOL", "TOST", "CART", "CAVA", "SNOW",
+]
+
+
+def _clean_ticker_list(raw_tickers: list[str], sp500_set: set[str], limit: int = 500) -> list[str]:
+    valid_pattern = re.compile(r"^[A-Z]{1,5}(-[A-Z])?$")
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for raw in raw_tickers:
+        t = str(raw).strip().upper().replace(".", "-")
+        if not valid_pattern.match(t):
+            continue
+        if t in sp500_set or t in seen:
+            continue
+        seen.add(t)
+        cleaned.append(t)
+        if len(cleaned) >= limit:
+            break
+    return cleaned
+
+
 def get_sp500_tickers() -> list[str]:
     """위키피디아에서 S&P 500 티커 목록을 가져옵니다."""
     url = "https://en.wikipedia.org/wiki/List_of_S%26P_500_companies"
-    headers = {"User-Agent": "Mozilla/5.0"}
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
     resp = requests.get(url, headers=headers, timeout=15)
     resp.raise_for_status()
     tables = pd.read_html(io.StringIO(resp.text))
@@ -33,97 +59,99 @@ def get_sp500_tickers() -> list[str]:
     return sorted(set(tickers))
 
 
-def fetch_iwm_top500_tickers(sp500_set: set[str]) -> list[str]:
-    """iShares IWM ETF 보유종목 CSV에서 비중(시총) 상위 500개 티커를 가져옵니다."""
+def _try_fetch_iwm_csv(sp500_set: set[str]) -> list[str]:
     url = (
         "https://www.ishares.com/us/products/239710/"
         "ishares-russell-2000-etf/1467271812596.ajax"
         "?fileType=csv&fileName=IWM_holdings&dataType=fund"
     )
-    headers = {"User-Agent": "Mozilla/5.0"}
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        "Accept": "text/csv,text/plain,*/*",
+    }
     resp = requests.get(url, headers=headers, timeout=20)
     resp.raise_for_status()
 
     lines = resp.text.splitlines()
     header_idx = None
-    for idx, line in enumerate(lines[:30]):
-        if line.startswith("Ticker,") or '"Ticker",' in line:
+    for idx, line in enumerate(lines[:40]):
+        if "Ticker" in line and ("Weight" in line or "Name" in line or "Asset Class" in line):
             header_idx = idx
             break
 
     if header_idx is None:
         raise ValueError("IWM CSV 헤더를 찾지 못했습니다.")
 
-    csv_body = "\n".join(lines[header_idx:])
-    df = pd.read_csv(io.StringIO(csv_body))
+    df = pd.read_csv(io.StringIO("\n".join(lines[header_idx:])))
+    if "Ticker" not in df.columns:
+        raise ValueError("IWM CSV에 Ticker 컬럼이 없습니다.")
 
     if "Asset Class" in df.columns:
         df = df[df["Asset Class"].astype(str).str.contains("Equity", case=False, na=False)]
 
-    if "Weight (%)" in df.columns:
-        df["Weight (%)"] = pd.to_numeric(df["Weight (%)"], errors="coerce")
-        df = df.sort_values(by="Weight (%)", ascending=False)
-
-    valid_pattern = re.compile(r"^[A-Z]{1,5}(-[A-Z])?$")
-    cleaned: list[str] = []
-    seen: set[str] = set()
-
-    for raw in df["Ticker"].dropna().astype(str):
-        t = raw.strip().upper().replace(".", "-")
-        if not valid_pattern.match(t):
-            continue
-        if t in sp500_set or t in seen:
-            continue
-        seen.add(t)
-        cleaned.append(t)
-        if len(cleaned) >= 500:
+    for weight_col in ["Weight (%)", "Weight"]:
+        if weight_col in df.columns:
+            df[weight_col] = pd.to_numeric(
+                df[weight_col].astype(str).str.replace("%", "", regex=False),
+                errors="coerce",
+            )
+            df = df.sort_values(by=weight_col, ascending=False)
             break
 
-    return cleaned
+    return _clean_ticker_list(df["Ticker"].dropna().tolist(), sp500_set, limit=500)
+
+
+def _try_fetch_wiki_r2k(sp500_set: set[str]) -> list[str]:
+    url = "https://en.wikipedia.org/wiki/List_of_Russell_2000_stocks"
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
+    resp = requests.get(url, headers=headers, timeout=15)
+    resp.raise_for_status()
+    tables = pd.read_html(io.StringIO(resp.text))
+    for tbl in tables:
+        for col_name in ["Ticker", "Symbol"]:
+            if col_name in tbl.columns:
+                cleaned = _clean_ticker_list(tbl[col_name].dropna().tolist(), sp500_set, limit=500)
+                if len(cleaned) >= 50:
+                    return cleaned
+    raise ValueError("위키피디아 러셀 2000 테이블에서 티커를 찾지 못했습니다.")
 
 
 def get_russell2000_top500_tickers(
     sp500_tickers: list[str],
     csv_path: str = "data/russell2000_top500.csv",
 ) -> list[str]:
-    """
-    1순위: IWM 공식 보유종목에서 최신 상위 500개 조회 후 CSV 갱신
-    2순위: 네트워크 오류 시 기존 로컬 data/russell2000_top500.csv 로드
-    """
+    """로컬 CSV -> IWM CSV -> 위키피디아 -> 내장 폴백 순서로 안전하게 로드합니다."""
     sp500_set = set(sp500_tickers)
     path = Path(csv_path)
     path.parent.mkdir(parents=True, exist_ok=True)
 
-    try:
-        tickers = fetch_iwm_top500_tickers(sp500_set)
-        if len(tickers) >= 300:
-            pd.DataFrame({"Symbol": tickers}).to_csv(path, index=False)
-            print(f"[INFO] IWM에서 러셀 2000 상위 {len(tickers)}개 로드 및 CSV 저장 완료")
-            return tickers[:500]
-    except Exception as exc:
-        print(f"[WARN] IWM 실시간 조회 실패({exc}), 로컬 CSV 확인 중...")
-
     if path.exists():
-        df = pd.read_csv(path)
-        col = "Symbol" if "Symbol" in df.columns else df.columns[0]
-        tickers = [
-            t
-            for t in (
-                df[col]
-                .dropna()
-                .astype(str)
-                .str.strip()
-                .str.upper()
-                .str.replace(".", "-", regex=False)
-                .tolist()
-            )
-            if t and t not in sp500_set
-        ]
-        if tickers:
-            print(f"[INFO] 로컬 CSV에서 러셀 2000 상위 {len(tickers[:500])}개 로드 완료")
-            return tickers[:500]
+        try:
+            df = pd.read_csv(path)
+            col = "Symbol" if "Symbol" in df.columns else df.columns[0]
+            local_list = _clean_ticker_list(df[col].dropna().tolist(), sp500_set, limit=500)
+            if len(local_list) >= 20:
+                print(f"[INFO] 로컬 CSV에서 러셀 2000 {len(local_list)}개 로드 완료")
+                return local_list
+        except Exception as exc:
+            print(f"[WARN] 로컬 CSV 읽기 실패({exc})")
 
-    raise RuntimeError("러셀 2000 상위 500개 유니버스를 불러오지 못했습니다.")
+    for fetcher_name, fetcher in [
+        ("IWM CSV", lambda: _try_fetch_iwm_csv(sp500_set)),
+        ("Wikipedia R2K", lambda: _try_fetch_wiki_r2k(sp500_set)),
+    ]:
+        try:
+            fetched = fetcher()
+            if len(fetched) >= 30:
+                pd.DataFrame({"Symbol": fetched}).to_csv(path, index=False)
+                print(f"[INFO] {fetcher_name}에서 러셀 2000 {len(fetched)}개 로드 및 CSV 저장 완료")
+                return fetched
+        except Exception as exc:
+            print(f"[WARN] {fetcher_name} 조회 실패({exc})")
+
+    fallback = _clean_ticker_list(DEFAULT_R2K_FALLBACK, sp500_set, limit=500)
+    print(f"[WARN] 외부 소스 미확보로 내장 러셀 2000 대표 {len(fallback)}개 폴백 사용")
+    return fallback
 
 
 def compute_wilder_rsi(series: pd.Series, period: int) -> pd.Series:
@@ -176,10 +204,8 @@ def compute_indicators(df: pd.DataFrame) -> pd.DataFrame | None:
     )
     connors_rsi2 = (rsi2 + rsi_streak + pct_rank_100) / 3.0
 
-    # 20일 이격도(%) = (종가 / 20일 이평선 - 1) * 100
     disparity20_pct = ((close / ma20) - 1.0) * 100.0
 
-    # MACD(12, 26, 9) 히스토그램
     ema12 = close.ewm(span=12, adjust=False).mean()
     ema26 = close.ewm(span=26, adjust=False).mean()
     macd_line = ema12 - ema26
@@ -247,11 +273,7 @@ def select_lists(
     min_dollar_vol_20d: float = 20_000_000.0,
     disparity_limits: dict[str, float] | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, str, dict[str, int]]:
-    """
-    - 코너스 RSI(2) TOP 10 (중복 허용)
-    - 이격도·MACD 반등 TOP 10 (중복 허용, 유니버스별 이격도 임계값 차등 적용)
-    - 정규 충족 부족 시 참고용 관찰 후보 TOP 10
-    """
+    """코너스 RSI(2) TOP 10과 이격도·MACD 반등 TOP 10을 중복 제한 없이 각각 추출합니다."""
     if disparity_limits is None:
         disparity_limits = {
             "SP500": -8.0,
@@ -293,7 +315,6 @@ def select_lists(
             avg_3split = p1 * 0.9625
             stop_m10_approx = avg_3split * 0.90
 
-            # 1) 코너스 RSI(2) 후보 (200일선 상회 + 과매도)
             if last["close"] > last["ma200"] and last["connors_rsi2"] <= 25.0:
                 connors_rows.append(
                     {
@@ -309,11 +330,10 @@ def select_lists(
                     }
                 )
 
-            # 2) 이격도·MACD 반등 조건 (50일선 상승 조건 제외, 유니버스별 차등 임계값)
             hist_rebound = (last["macd_hist"] > prev1["macd_hist"]) and (
                 prev1["macd_hist"] <= prev2["macd_hist"] or prev1["macd_hist"] < 0
             )
-            excess_gap = round(disp_val - disp_limit, 2)  # 음수일수록 임계값보다 깊게 눌림
+            excess_gap = round(disp_val - disp_limit, 2)
 
             row_payload = {
                 "date": trade_date,
