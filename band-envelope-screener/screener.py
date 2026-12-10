@@ -2,12 +2,16 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass
+from email.message import EmailMessage
+import os
+import smtplib
 from typing import Iterable
 
 try:
     import FinanceDataReader as fdr
 except ImportError:
     fdr = None
+
 import numpy as np
 import pandas as pd
 import yfinance as yf
@@ -27,9 +31,11 @@ def compute_indicators(df: pd.DataFrame, cfg: ScreenerConfig) -> pd.DataFrame:
     if df is None or df.empty or "Close" not in df.columns:
         return pd.DataFrame()
 
-    data = df[["Open", "High", "Low", "Close", "Volume"]].copy() if all(
-        c in df.columns for c in ["Open", "High", "Low", "Close", "Volume"]
-    ) else df[["Close"]].copy()
+    cols = ["Open", "High", "Low", "Close", "Volume"]
+    data = df[cols].copy() if all(c in df.columns for c in cols) else df[["Close"]].copy()
+
+    if isinstance(data["Close"], pd.DataFrame):
+        data["Close"] = data["Close"].iloc[:, 0]
 
     data = data.dropna(subset=["Close"]).copy()
     if len(data) < cfg.period + cfg.lookback:
@@ -57,6 +63,8 @@ def fetch_ohlcv(ticker: str, market: str = "KR", start: str = "2026-01-01") -> p
     """시장에 따라 일봉 데이터를 가져옵니다."""
     market = market.upper()
     if market in {"KR", "KOSPI", "KOSDAQ"}:
+        if fdr is None:
+            raise RuntimeError("FinanceDataReader가 설치되어 있지 않아 KR 데이터를 가져올 수 없습니다.")
         return fdr.DataReader(ticker, start=start)
     return yf.download(ticker, start=start, progress=False, auto_adjust=True)
 
@@ -117,21 +125,83 @@ def screen_tickers(tickers: Iterable[str], cfg: ScreenerConfig, market: str = "K
 def get_default_tickers(market: str) -> list[str]:
     """기본 샘플 종목 리스트를 반환합니다."""
     if market.upper() in {"KR", "KOSPI", "KOSDAQ"}:
-        # KRX 상장 종목 중 일부 예시 (실사용 시 KRX 전체 리스트 또는 CSV 로드 권장)
-        listing = fdr.StockListing("KRX")
-        if not listing.empty and "Code" in listing.columns:
-            return listing["Code"].head(100).tolist()
+        if fdr is not None:
+            try:
+                listing = fdr.StockListing("KRX")
+                if not listing.empty and "Code" in listing.columns:
+                    return listing["Code"].head(100).tolist()
+            except Exception as exc:
+                print(f"[WARN] KRX 종목 리스트 조회 실패, 기본 샘플 사용: {exc}")
         return ["005930", "000660", "035420", "035720"]
     return ["AAPL", "MSFT", "NVDA", "AMZN", "GOOGL", "META", "TSLA"]
 
 
+def send_email_report(df_signals: pd.DataFrame, market: str, csv_path: str) -> None:
+    """기존 다른 전략들과 동일한 시크릿 환경변수로 메일 리포트를 발송합니다."""
+    gmail_user = os.getenv("GMAIL_USER")
+    gmail_pw = os.getenv("GMAIL_APP_PASSWORD")
+    recipient = os.getenv("RECIPIENT_EMAIL", gmail_user)
+
+    if not gmail_user or not gmail_pw:
+        print("[INFO] GMAIL_USER 또는 GMAIL_APP_PASSWORD가 없어 메일 발송을 건너뜁니다.")
+        return
+
+    today_str = pd.Timestamp.now(tz="Asia/Seoul").strftime("%Y-%m-%d")
+    subject = f"[{market} 알림] 볼린저밴드+엔벨로프 동시 이탈 TOP ({today_str})"
+
+    if df_signals.empty:
+        body = f"### [볼린저밴드 + 엔벨로프 동시 돌파/이탈] ({today_str})\n\n조건 충족 종목 없음"
+    else:
+        try:
+            table_str = df_signals.to_markdown(index=False)
+        except Exception:
+            table_str = df_signals.to_string(index=False)
+        body = (
+            f"### [볼린저밴드 + 엔벨로프 동시 돌파/이탈] ({today_str}) 추천 종목 ({len(df_signals)}개)\n\n"
+            f"{table_str}"
+        )
+
+    msg = EmailMessage()
+    msg["Subject"] = subject
+    msg["From"] = gmail_user
+    msg["To"] = recipient
+    msg.set_content(body)
+
+    if csv_path and os.path.exists(csv_path):
+        with open(csv_path, "rb") as f:
+            msg.add_attachment(
+                f.read(),
+                maintype="text",
+                subtype="csv",
+                filename=os.path.basename(csv_path),
+            )
+
+    with smtplib.SMTP_SSL("smtp.gmail.com", 465) as smtp:
+        smtp.login(gmail_user, gmail_pw)
+        smtp.send_message(msg)
+
+    print(f"[INFO] 이메일 리포트 발송 완료 -> {recipient}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Bollinger Band + Envelope Screener")
-    parser.add_argument("--market", default="KR", choices=["KR", "US"], help="시장 선택 (KR 또는 US)")
+    parser.add_argument(
+        "--market",
+        default="KR",
+        type=str.upper,
+        choices=["KR", "US"],
+        help="시장 선택 (KR 또는 US)",
+    )
     parser.add_argument("--period", type=int, default=20, help="이동평균 기간 (기본 20)")
     parser.add_argument("--std", type=float, default=2.0, help="볼린저 밴드 표준편차 배수 (기본 2.0)")
     parser.add_argument("--env", type=float, default=0.05, help="엔벨로프 비율, 예: 0.05 = 5%% (기본 0.05)")
-    parser.add_argument("--direction", default="both", choices=["upper", "lower", "both"], help="탐지 방향")
+    parser.add_argument(
+        "--direction",
+        default="both",
+        type=str.lower,
+        choices=["upper", "lower", "both"],
+        help="탐지 방향",
+    )
     parser.add_argument("--lookback", type=int, default=1, help="최근 N일 내 발생 여부 (기본 1)")
     parser.add_argument("--tickers", nargs="*", default=None, help="직접 지정할 종목 코드 목록")
     parser.add_argument("--output", default="signals.csv", help="결과 저장 CSV 파일명")
@@ -148,13 +218,18 @@ def main() -> None:
     tickers = args.tickers if args.tickers else get_default_tickers(args.market)
     df_signals = screen_tickers(tickers, cfg, market=args.market)
 
-    if df_signals.empty:
-        print("조건을 충족하는 종목이 없습니다.")
-        return
-
-    print(df_signals.to_string(index=False))
+    output_dir = os.path.dirname(args.output)
+    if output_dir:
+        os.makedirs(output_dir, exist_ok=True)
     df_signals.to_csv(args.output, index=False, encoding="utf-8-sig")
-    print(f"\n결과가 '{args.output}'에 저장되었습니다. (총 {len(df_signals)}개)")
+
+    if df_signals.empty:
+        print(f"조건을 충족하는 종목이 없습니다. (빈 결과 파일 '{args.output}' 저장 완료)")
+    else:
+        print(df_signals.to_string(index=False))
+        print(f"\n결과가 '{args.output}'에 저장되었습니다. (총 {len(df_signals)}개)")
+
+    send_email_report(df_signals, market=args.market, csv_path=args.output)
 
 
 if __name__ == "__main__":
