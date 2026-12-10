@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import os
+import re
 import smtplib
 import time
 from email.mime.multipart import MIMEMultipart
@@ -32,28 +33,97 @@ def get_sp500_tickers() -> list[str]:
     return sorted(set(tickers))
 
 
+def fetch_iwm_top500_tickers(sp500_set: set[str]) -> list[str]:
+    """iShares IWM ETF 보유종목 CSV에서 비중(시총) 상위 500개 티커를 가져옵니다."""
+    url = (
+        "https://www.ishares.com/us/products/239710/"
+        "ishares-russell-2000-etf/1467271812596.ajax"
+        "?fileType=csv&fileName=IWM_holdings&dataType=fund"
+    )
+    headers = {"User-Agent": "Mozilla/5.0"}
+    resp = requests.get(url, headers=headers, timeout=20)
+    resp.raise_for_status()
+
+    lines = resp.text.splitlines()
+    header_idx = None
+    for idx, line in enumerate(lines[:30]):
+        if line.startswith("Ticker,") or '"Ticker",' in line:
+            header_idx = idx
+            break
+
+    if header_idx is None:
+        raise ValueError("IWM CSV 헤더를 찾지 못했습니다.")
+
+    csv_body = "\n".join(lines[header_idx:])
+    df = pd.read_csv(io.StringIO(csv_body))
+
+    if "Asset Class" in df.columns:
+        df = df[df["Asset Class"].astype(str).str.contains("Equity", case=False, na=False)]
+
+    if "Weight (%)" in df.columns:
+        df["Weight (%)"] = pd.to_numeric(df["Weight (%)"], errors="coerce")
+        df = df.sort_values(by="Weight (%)", ascending=False)
+
+    valid_pattern = re.compile(r"^[A-Z]{1,5}(-[A-Z])?$")
+    cleaned: list[str] = []
+    seen: set[str] = set()
+
+    for raw in df["Ticker"].dropna().astype(str):
+        t = raw.strip().upper().replace(".", "-")
+        if not valid_pattern.match(t):
+            continue
+        if t in sp500_set or t in seen:
+            continue
+        seen.add(t)
+        cleaned.append(t)
+        if len(cleaned) >= 500:
+            break
+
+    return cleaned
+
+
 def get_russell2000_top500_tickers(
+    sp500_tickers: list[str],
     csv_path: str = "data/russell2000_top500.csv",
 ) -> list[str]:
-    """러셀 2000 상위 500개 CSV가 있으면 읽고, 없으면 기본 폴백 리스트를 반환합니다."""
+    """
+    1순위: IWM 공식 보유종목에서 최신 상위 500개 조회 후 CSV 갱신
+    2순위: 네트워크 오류 시 기존 로컬 data/russell2000_top500.csv 로드
+    """
+    sp500_set = set(sp500_tickers)
     path = Path(csv_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+
+    try:
+        tickers = fetch_iwm_top500_tickers(sp500_set)
+        if len(tickers) >= 300:
+            pd.DataFrame({"Symbol": tickers}).to_csv(path, index=False)
+            print(f"[INFO] IWM에서 러셀 2000 상위 {len(tickers)}개 로드 및 CSV 저장 완료")
+            return tickers[:500]
+    except Exception as exc:
+        print(f"[WARN] IWM 실시간 조회 실패({exc}), 로컬 CSV 확인 중...")
+
     if path.exists():
         df = pd.read_csv(path)
         col = "Symbol" if "Symbol" in df.columns else df.columns[0]
-        tickers = (
-            df[col]
-            .dropna()
-            .astype(str)
-            .str.strip()
-            .str.replace(".", "-", regex=False)
-            .tolist()
-        )
-        return tickers[:500]
+        tickers = [
+            t
+            for t in (
+                df[col]
+                .dropna()
+                .astype(str)
+                .str.strip()
+                .str.upper()
+                .str.replace(".", "-", regex=False)
+                .tolist()
+            )
+            if t and t not in sp500_set
+        ]
+        if tickers:
+            print(f"[INFO] 로컬 CSV에서 러셀 2000 상위 {len(tickers[:500])}개 로드 완료")
+            return tickers[:500]
 
-    return [
-        "SMCI", "IONQ", "RKLB", "SOUN", "CVNA", "UPST", "HIMS", "ASTS", "LUNR", "JOBY",
-        "ACHR", "MARA", "RIOT", "CLSK", "CORT", "TGTX", "SMMT", "CRNX", "KRYS", "ALKS",
-    ]
+    raise RuntimeError("러셀 2000 상위 500개 유니버스를 불러오지 못했습니다.")
 
 
 def compute_wilder_rsi(series: pd.Series, period: int) -> pd.Series:
@@ -106,8 +176,10 @@ def compute_indicators(df: pd.DataFrame) -> pd.DataFrame | None:
     )
     connors_rsi2 = (rsi2 + rsi_streak + pct_rank_100) / 3.0
 
+    # 20일 이격도(%) = (종가 / 20일 이평선 - 1) * 100
     disparity20_pct = ((close / ma20) - 1.0) * 100.0
 
+    # MACD(12, 26, 9) 히스토그램
     ema12 = close.ewm(span=12, adjust=False).mean()
     ema26 = close.ewm(span=26, adjust=False).mean()
     macd_line = ema12 - ema26
@@ -166,29 +238,44 @@ def download_batch_histories(
                 except (KeyError, TypeError):
                     continue
 
-        time.sleep(0.5)
+        time.sleep(0.4)
     return histories
 
 
 def select_lists(
     universe_map: dict[str, list[str]],
     min_dollar_vol_20d: float = 20_000_000.0,
-    max_disparity20_pct: float = -10.0,
-) -> tuple[pd.DataFrame, pd.DataFrame, str]:
-    """코너스 RSI(2) TOP 10과 이격도·MACD 반등 TOP 10을 중복 제한 없이 각각 추출합니다."""
+    disparity_limits: dict[str, float] | None = None,
+) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, str, dict[str, int]]:
+    """
+    - 코너스 RSI(2) TOP 10 (중복 허용)
+    - 이격도·MACD 반등 TOP 10 (중복 허용, 유니버스별 이격도 임계값 차등 적용)
+    - 정규 충족 부족 시 참고용 관찰 후보 TOP 10
+    """
+    if disparity_limits is None:
+        disparity_limits = {
+            "SP500": -8.0,
+            "R2K_TOP500": -12.0,
+        }
+
     connors_rows: list[dict] = []
     disparity_rows: list[dict] = []
+    watch_rows: list[dict] = []
     latest_dates: list[str] = []
+    scanned_counts: dict[str, int] = {}
 
     for universe_name, tickers in universe_map.items():
         print(f"[{universe_name}] {len(tickers)}개 종목 조회 중...")
         histories = download_batch_histories(tickers, batch_size=50, period="1y")
+        valid_count = 0
+        disp_limit = disparity_limits.get(universe_name, -10.0)
 
         for ticker, df in histories.items():
             ind = compute_indicators(df)
             if ind is None:
                 continue
 
+            valid_count += 1
             trade_date = str(ind.index[-1].date())
             latest_dates.append(trade_date)
 
@@ -202,9 +289,11 @@ def select_lists(
             p1 = float(last["close"])
             ma5_val = float(last["ma5"])
             ma20_val = float(last["ma20"])
+            disp_val = float(last["disparity20_pct"])
             avg_3split = p1 * 0.9625
             stop_m10_approx = avg_3split * 0.90
 
+            # 1) 코너스 RSI(2) 후보 (200일선 상회 + 과매도)
             if last["close"] > last["ma200"] and last["connors_rsi2"] <= 25.0:
                 connors_rows.append(
                     {
@@ -220,28 +309,37 @@ def select_lists(
                     }
                 )
 
+            # 2) 이격도·MACD 반등 조건 (50일선 상승 조건 제외, 유니버스별 차등 임계값)
             hist_rebound = (last["macd_hist"] > prev1["macd_hist"]) and (
                 prev1["macd_hist"] <= prev2["macd_hist"] or prev1["macd_hist"] < 0
             )
-            if last["disparity20_pct"] <= max_disparity20_pct and hist_rebound:
-                disparity_rows.append(
-                    {
-                        "date": trade_date,
-                        "universe": universe_name,
-                        "ticker": ticker,
-                        "close": round(p1, 2),
-                        "disparity20_pct": round(float(last["disparity20_pct"]), 2),
-                        "macd_hist": round(float(last["macd_hist"]), 4),
-                        "buy_50": round(p1, 2),
-                        "buy_25_m5": round(p1 * 0.95, 2),
-                        "buy_25_m10": round(p1 * 0.90, 2),
-                        "tp_half_plus2": round(p1 * 1.02, 2),
-                        "tp_half_ma20": round(ma20_val, 2),
-                        "trail_ma5": round(ma5_val, 2),
-                        "stop_m10_ref": round(stop_m10_approx, 2),
-                        "dollar_vol_m": round(float(last["dollar_vol_20d"]) / 1_000_000, 1),
-                    }
-                )
+            excess_gap = round(disp_val - disp_limit, 2)  # 음수일수록 임계값보다 깊게 눌림
+
+            row_payload = {
+                "date": trade_date,
+                "universe": universe_name,
+                "ticker": ticker,
+                "close": round(p1, 2),
+                "disparity20_pct": round(disp_val, 2),
+                "disp_limit": disp_limit,
+                "excess_gap": excess_gap,
+                "macd_hist": round(float(last["macd_hist"]), 4),
+                "buy_50": round(p1, 2),
+                "buy_25_m5": round(p1 * 0.95, 2),
+                "buy_25_m10": round(p1 * 0.90, 2),
+                "tp_half_plus2": round(p1 * 1.02, 2),
+                "tp_half_ma20": round(ma20_val, 2),
+                "trail_ma5": round(ma5_val, 2),
+                "stop_m10_ref": round(stop_m10_approx, 2),
+                "dollar_vol_m": round(float(last["dollar_vol_20d"]) / 1_000_000, 1),
+            }
+
+            if disp_val <= disp_limit and hist_rebound:
+                disparity_rows.append(row_payload)
+            elif disp_val <= (disp_limit + 3.0) and hist_rebound:
+                watch_rows.append(row_payload)
+
+        scanned_counts[universe_name] = valid_count
 
     latest_trade_date = max(latest_dates) if latest_dates else "N/A"
 
@@ -256,24 +354,40 @@ def select_lists(
 
     disparity_df = (
         pd.DataFrame(disparity_rows)
-        .sort_values(by=["disparity20_pct", "dollar_vol_m"], ascending=[True, False])
+        .sort_values(by=["excess_gap", "dollar_vol_m"], ascending=[True, False])
         .head(10)
         .reset_index(drop=True)
         if disparity_rows
         else pd.DataFrame()
     )
 
-    return connors_df, disparity_df, latest_trade_date
+    watch_df = (
+        pd.DataFrame(watch_rows)
+        .sort_values(by=["excess_gap", "dollar_vol_m"], ascending=[True, False])
+        .head(10)
+        .reset_index(drop=True)
+        if watch_rows
+        else pd.DataFrame()
+    )
+
+    return connors_df, disparity_df, watch_df, latest_trade_date, scanned_counts
 
 
 def build_summary_text(
     connors_df: pd.DataFrame,
     disparity_df: pd.DataFrame,
+    watch_df: pd.DataFrame,
     latest_trade_date: str,
+    scanned_counts: dict[str, int],
 ) -> str:
+    sp_cnt = scanned_counts.get("SP500", 0)
+    r2k_cnt = scanned_counts.get("R2K_TOP500", 0)
+
     lines: list[str] = [
-        f"미국장 코너스 RSI(2) & 이격도·MACD 리포트 (데이터 기준일: {latest_trade_date})",
-        "=" * 68,
+        f"미국장 코너스 RSI(2) & 이격도·MACD 리포트 (기준일: {latest_trade_date})",
+        f"스캔 유니버스 정상 확인 -> S&P 500: {sp_cnt}개 / 러셀 2000 상위: {r2k_cnt}개 (합계 {sp_cnt + r2k_cnt}개)",
+        "이격도 차등 기준 -> S&P 500: -8.0% 이하 / 러셀 2000 상위 500: -12.0% 이하 (50일선 제외)",
+        "=" * 74,
         "",
         "[1] 코너스 RSI(2) TOP 10 (중복 허용)",
     ]
@@ -289,15 +403,23 @@ def build_summary_text(
 
     lines.extend(["", "[2] 이격도·MACD 반등 TOP 10 (중복 허용 / 50:25:25 분할·총시드 -10%)"])
     if disparity_df.empty:
-        lines.append("  - 조건 충족 종목 없음")
+        lines.append("  - 정규 진입 조건 충족 종목 없음")
     else:
         for idx, row in disparity_df.iterrows():
             lines.append(
                 f"  {idx+1:2d}. {row['ticker']} ({row['universe']}) | 종가 ${row['close']} | "
-                f"이격 {row['disparity20_pct']}% | MACD {row['macd_hist']} | "
+                f"이격 {row['disparity20_pct']}% (기준 {row['disp_limit']}%) | MACD {row['macd_hist']} | "
                 f"분할 ${row['buy_50']}/${row['buy_25_m5']}/${row['buy_25_m10']} | "
                 f"절반익절 +2%(${row['tp_half_plus2']})·20일선(${row['tp_half_ma20']}) | "
                 f"5일선 ${row['trail_ma5']} | -10%손절참고 ${row['stop_m10_ref']}"
+            )
+
+    if len(disparity_df) < 5 and not watch_df.empty:
+        lines.extend(["", "[참고] 이격도 근접 관찰 후보 (임계값 +3%p 이내 · MACD 반등 중)"])
+        for idx, row in watch_df.head(5).iterrows():
+            lines.append(
+                f"  {idx+1:2d}. {row['ticker']} ({row['universe']}) | 종가 ${row['close']} | "
+                f"이격 {row['disparity20_pct']}% (기준 {row['disp_limit']}%) | MACD {row['macd_hist']}"
             )
 
     return "\n".join(lines)
@@ -340,20 +462,29 @@ def send_email_if_configured(subject: str, body: str) -> None:
 
 def main() -> None:
     sp500 = get_sp500_tickers()
-    r2k_top500 = get_russell2000_top500_tickers("data/russell2000_top500.csv")
+    r2k_top500 = get_russell2000_top500_tickers(
+        sp500_tickers=sp500,
+        csv_path="data/russell2000_top500.csv",
+    )
 
-    connors_df, disparity_df, latest_trade_date = select_lists(
+    connors_df, disparity_df, watch_df, latest_trade_date, scanned_counts = select_lists(
         universe_map={"SP500": sp500, "R2K_TOP500": r2k_top500},
         min_dollar_vol_20d=20_000_000.0,
-        max_disparity20_pct=-10.0,
+        disparity_limits={
+            "SP500": -8.0,
+            "R2K_TOP500": -12.0,
+        },
     )
 
     out_dir = Path("data")
     out_dir.mkdir(exist_ok=True)
     connors_df.to_csv(out_dir / "connors_top10.csv", index=False)
     disparity_df.to_csv(out_dir / "disparity_macd_top10.csv", index=False)
+    watch_df.to_csv(out_dir / "disparity_watch_top10.csv", index=False)
 
-    summary = build_summary_text(connors_df, disparity_df, latest_trade_date)
+    summary = build_summary_text(
+        connors_df, disparity_df, watch_df, latest_trade_date, scanned_counts
+    )
     (out_dir / "daily_report_summary.txt").write_text(summary, encoding="utf-8")
 
     print("\n" + summary)
