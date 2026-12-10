@@ -464,10 +464,26 @@ def send_telegram_if_configured(text: str) -> None:
 
 
 def send_email_if_configured(subject: str, body: str) -> None:
-    sender = os.getenv("GMAIL_SENDER", "").strip()
-    password = os.getenv("GMAIL_APP_PASSWORD", "").strip()
-    receiver = os.getenv("GMAIL_RECEIVER", "").strip()
+    sender = (
+        os.getenv("GMAIL_SENDER")
+        or os.getenv("EMAIL_SENDER")
+        or os.getenv("SMTP_USER")
+        or ""
+    ).strip()
+    password = (
+        os.getenv("GMAIL_APP_PASSWORD")
+        or os.getenv("EMAIL_PASSWORD")
+        or os.getenv("SMTP_PASSWORD")
+        or ""
+    ).strip()
+    receiver = (
+        os.getenv("GMAIL_RECEIVER")
+        or os.getenv("EMAIL_RECEIVER")
+        or sender
+    ).strip()
+
     if not sender or not password or not receiver:
+        print("[WARN] 이메일 시크릿 환경변수가 설정되지 않아 메일 발송을 건너뜁니다.")
         return
 
     msg = MIMEMultipart()
@@ -479,6 +495,7 @@ def send_email_if_configured(subject: str, body: str) -> None:
     with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=20) as server:
         server.login(sender, password)
         server.send_message(msg)
+    print(f"[INFO] 이메일 발송 완료 -> {receiver}")
 
 
 def main() -> None:
