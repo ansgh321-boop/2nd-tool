@@ -83,7 +83,7 @@ def analyze_stock(row, t_df: pd.DataFrame, latest_date: str) -> dict | None:
     signal_line = macd_line.ewm(span=9, adjust=False).mean()
     hist = macd_line - signal_line
 
-    if pd.isna(disp20.iloc[-2]) or pd.isna(ma5.iloc[-1]):
+    if pd.isna(disp20.iloc[-2]) or pd.isna(ma5.iloc[-1]) or pd.isna(ma20.iloc[-2]):
         return None
 
     ticker = row.Ticker
@@ -98,7 +98,7 @@ def analyze_stock(row, t_df: pd.DataFrame, latest_date: str) -> dict | None:
     else:
         threshold = 85.0 if sector in HIGH_VOL_SECTORS else 90.0
 
-    # 조건 ①: 20일 이격도 2거래일 연속 과매도 (3일 → 2일 변경)
+    # 조건 ①: 20일 이격도 2거래일 연속 과매도
     oversold_2d = (
         disp20.iloc[-2] <= threshold
         and disp20.iloc[-1] <= threshold
@@ -128,7 +128,14 @@ def analyze_stock(row, t_df: pd.DataFrame, latest_date: str) -> dict | None:
     is_bullish_hold = (c > o) and (l >= prev_l * 0.995)
     candle_ok = is_long_lower_wick or is_bullish_hold
 
-    all_ok = oversold_2d and macd_shrinking and candle_ok
+    # 조건 ④: 엔벨로프 하단선 터치 후 재진입
+    env_dev = 1.0 - (threshold / 100.0)
+    lower_band = ma20 * env_dev
+    prev_lower = float(lower_band.iloc[-2])
+    curr_lower = float(lower_band.iloc[-1])
+    env_reentry = (prev_l <= prev_lower) and (c > curr_lower)
+
+    all_ok = oversold_2d and macd_shrinking and candle_ok and env_reentry
 
     buy1 = round(c, 2)
     buy2 = round(c * 0.95, 2)
@@ -153,9 +160,11 @@ def analyze_stock(row, t_df: pd.DataFrame, latest_date: str) -> dict | None:
         priority_label = "일반"
 
     if all_ok:
-        status = "매수 후보 (전 조건 충족)"
+        status = "매수 후보 (전 조건+엔벨로프 재진입)"
+    elif oversold_2d and macd_shrinking and env_reentry:
+        status = "대기 (엔벨로프 재진입 · 캔들 대기)"
     elif oversold_2d and macd_shrinking:
-        status = "대기 (2일 과매도 + MACD 축소, 캔들 대기)"
+        status = "대기 (2일 과매도 + MACD 축소, 하단선/캔들 대기)"
     elif oversold_2d:
         status = "관찰 (2일 과매도 유지 중)"
     elif disp_curr <= threshold:
@@ -172,6 +181,8 @@ def analyze_stock(row, t_df: pd.DataFrame, latest_date: str) -> dict | None:
         "Priority": priority_label,
         "Is_Core": is_core,
         "All_OK": all_ok,
+        "Env_Reentry": env_reentry,
+        "Env_Lower": round(curr_lower, 2),
         "Status": status,
         "Close(1차_50%)": buy1,
         "2차매수(-5%_25%)": buy2,
@@ -249,6 +260,7 @@ def main():
 
     csv_cols = [
         "Date", "Universe", "Ticker", "Name", "Sector", "Priority", "Status",
+        "Env_Reentry", "Env_Lower",
         "Close(1차_50%)", "2차매수(-5%_25%)", "3차매수(-10%_25%)",
         "전량손절(총시드-10%)", "1차익절(20일선/+2%↑)", "5일선(잔여추세)",
         "Change(%)", "Disp20", "Disp20_Limit", "MACD_Hist",
@@ -257,13 +269,12 @@ def main():
     lines = [
         f"=== [S&P 500 + 중소형 상위 500] {latest_date} 오늘의 추천 리포트 ===",
         f"대상: S&P 500 (500개) + 미국 중소형주 상위 500위 = 총 {total_stocks}개 기업 전수 스캔",
-        "조건: 이격도 85·90 이하 2일 + MACD 음수 축소 + 하락 멈춤 캔들 (50일선 제외)",
+        "조건: 이격도 85·90 이하 2일 + MACD 축소 + 하락 멈춤 캔들 + 엔벨로프 하단선 재진입",
         "비중/손절: 비대칭 3분할(50:25:25) / 총 시드 -10% 손절 / 20일선(+2%↑) 절반익절 + 5일선 홀딩",
         "",
     ]
 
     if confirmed_all:
-        # 정렬: ① 핵심 TOP 20 우선 → ② 기준선 대비 이격도가 더 깊게 눌린 순 → ③ S&P 500 우선
         confirmed_sorted = sorted(
             confirmed_all,
             key=lambda x: (not x["Is_Core"], x["Disp_Gap"], x["Universe"] != "S&P 500"),
@@ -280,19 +291,19 @@ def main():
                 f"{idx}. {item['Ticker']} ({item['Name']}) | [{item['Universe']}] · [{item['Priority']}]\n"
                 f"   · 종가/1차(50%): ${item['Close(1차_50%)']} | 2차(-5%, 25%): ${item['2차매수(-5%_25%)']} | 3차(-10%, 25%): ${item['3차매수(-10%_25%)']}\n"
                 f"   · 전량손절(총시드-10%): ${item['전량손절(총시드-10%)']} | 1차익절(20일선/+2%↑): ${item['1차익절(20일선/+2%↑)']} | 5일선: ${item['5일선(잔여추세)']}\n"
-                f"   · 20일 이격도: {item['Disp20']} (기준 {item['Disp20_Limit']} 이하) | 등락률: {item['Change(%)']}%"
+                f"   · 20일 이격도: {item['Disp20']} (기준 {item['Disp20_Limit']} 이하, 하단선 ${item['Env_Lower']}) | 등락률: {item['Change(%)']}%"
             )
     else:
         core_list = sorted(core_records.values(), key=lambda x: x["Disp_Gap"])
         out_df = pd.DataFrame(core_list)[csv_cols] if core_list else pd.DataFrame(columns=csv_cols)
 
-        lines.append("[통합 스캔 결과: 오늘 진입 조건(①+②+③)을 모두 충족한 기업이 0개입니다]")
-        lines.append("→ 대체 안내: S&P 500 핵심 TOP 10 + 중소형 핵심 TOP 10의 현재 이격도·MACD 현황 (과매도 근접 순)")
+        lines.append("[통합 스캔 결과: 오늘 진입 조건(①+②+③+④)을 모두 충족한 기업이 0개입니다]")
+        lines.append("→ 대체 안내: S&P 500 핵심 TOP 10 + 중소형 핵심 TOP 10의 현재 이격도·MACD·엔벨로프 현황")
         lines.append("")
         for idx, item in enumerate(core_list, 1):
             lines.append(
                 f"{idx}. {item['Ticker']} ({item['Name']}) | [{item['Universe']}] · [{item['Priority']}] | {item['Status']}\n"
-                f"   · 현재가: ${item['Close(1차_50%)']} (등락률 {item['Change(%)']}%) | 20일 이격도: {item['Disp20']} (기준 {item['Disp20_Limit']} 이하) | MACD: {item['MACD_Hist']}"
+                f"   · 현재가: ${item['Close(1차_50%)']} (등락률 {item['Change(%)']}%) | 20일 이격도: {item['Disp20']} (하단선 ${item['Env_Lower']}) | MACD: {item['MACD_Hist']}"
             )
 
     out_df.to_csv(f"{OUTPUT_DIR}/latest_candidates.csv", index=False, encoding="utf-8-sig")
