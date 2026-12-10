@@ -73,12 +73,10 @@ def _try_fetch_iwm_csv(sp500_set: set[str]) -> list[str]:
     resp.raise_for_status()
 
     lines = resp.text.splitlines()
-    header_idx = None
-    for idx, line in enumerate(lines[:40]):
-        if "Ticker" in line and ("Weight" in line or "Name" in line or "Asset Class" in line):
-            header_idx = idx
-            break
-
+    header_idx = next(
+        (i for i, line in enumerate(lines[:40]) if "Ticker" in line and "Weight" in line),
+        None,
+    )
     if header_idx is None:
         raise ValueError("IWM CSV 헤더를 찾지 못했습니다.")
 
@@ -120,7 +118,7 @@ def get_russell2000_top500_tickers(
     sp500_tickers: list[str],
     csv_path: str = "data/russell2000_top500.csv",
 ) -> list[str]:
-    """로컬 CSV -> IWM CSV -> 위키피디아 -> 내장 폴백 순서로 안전하게 로드합니다."""
+    """로컬 유효 CSV -> IWM CSV -> 위키피디아 -> 내장 폴백 순서로 티커를 확보합니다."""
     sp500_set = set(sp500_tickers)
     path = Path(csv_path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -130,9 +128,11 @@ def get_russell2000_top500_tickers(
             df = pd.read_csv(path)
             col = "Symbol" if "Symbol" in df.columns else df.columns[0]
             local_list = _clean_ticker_list(df[col].dropna().tolist(), sp500_set, limit=500)
-            if len(local_list) >= 20:
+            # 실제 티커가 최소 10개 이상 들어있는 유효 CSV만 채택
+            if len(local_list) >= 10:
                 print(f"[INFO] 로컬 CSV에서 러셀 2000 {len(local_list)}개 로드 완료")
                 return local_list
+            print("[WARN] 로컬 CSV에 유효 티커가 부족해 외부/폴백 소스로 전환합니다.")
         except Exception as exc:
             print(f"[WARN] 로컬 CSV 읽기 실패({exc})")
 
@@ -150,7 +150,8 @@ def get_russell2000_top500_tickers(
             print(f"[WARN] {fetcher_name} 조회 실패({exc})")
 
     fallback = _clean_ticker_list(DEFAULT_R2K_FALLBACK, sp500_set, limit=500)
-    print(f"[WARN] 외부 소스 미확보로 내장 러셀 2000 대표 {len(fallback)}개 폴백 사용")
+    pd.DataFrame({"Symbol": fallback}).to_csv(path, index=False)
+    print(f"[WARN] 외부 소스 미확보로 내장 러셀 2000 대표 {len(fallback)}개 폴백 저장 후 사용")
     return fallback
 
 
