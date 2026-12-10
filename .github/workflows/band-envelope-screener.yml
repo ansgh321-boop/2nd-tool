@@ -40,6 +40,20 @@ jobs:
           pip install -r band-envelope-screener/requirements.txt
 
       - name: Run Band & Envelope Screener
+        env:
+          GMAIL_USER: ${{ secrets.GMAIL_USER }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+          RECIPIENT_EMAIL: ${{ secrets.RECIPIENT_EMAIL }}
+        run: |
+          MARKET="${{ github.event.inputs.market || 'US' }}"
+          MARKET="${MARKET^^}"
+          DIRECTION="${{ github.event.inputs.direction || 'both' }}"
+          ENV_PCT="${{ github.event.inputs.env_pct || '0.05' }}"
+          python band-envelope-screener/screener.py \
+            --market "$MARKET" \
+            --direction "$DIRECTION" \
+            --env "$ENV_PCT" \
+            --output "band-envelope-screener/output/signals_${MARKET}.csv"
         run: |
           MARKET="${{ github.event.inputs.market || 'KR' }}"
           DIRECTION="${{ github.event.inputs.direction || 'both' }}"
