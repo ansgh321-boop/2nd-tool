@@ -10,6 +10,10 @@ on:
   schedule:
     - cron: "30 22 * * *"
 
+concurrency:
+  group: band-envelope-screener-${{ github.ref }}
+  cancel-in-progress: false
+
 permissions:
   contents: write
 
@@ -35,6 +39,7 @@ jobs:
           EMAIL_ADDRESS: ${{ secrets.EMAIL_ADDRESS }}
           EMAIL_PASSWORD: ${{ secrets.EMAIL_PASSWORD }}
         run: |
+          set -e
           mkdir -p band-envelope-screener/output
 
           INPUT_MARKET="${{ github.event.inputs.market || 'US' }}"
@@ -56,10 +61,15 @@ jobs:
 
       - name: Commit results if updated
         run: |
+          set -e
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
           git add band-envelope-screener/output/
           if ! git diff --staged --quiet; then
             git commit -m "chore: update band-envelope lower signals"
+            git pull --rebase origin "${{ github.ref_name }}"
             git push
+          else
+            echo "변경된 결과 파일이 없어 커밋을 건너뜁니다."
           fi
