@@ -43,7 +43,7 @@ jobs:
 
           INPUT_MARKET="${{ github.event.inputs.market || 'US' }}"
           INPUT_MARKET="${INPUT_MARKET^^}"
-          ENV_PCT="${{ github.event.inputs.env_pct || '0.05' }}"
+          ENV_PCT="${{ github.event.inputs.env_pct || '0.01' }}"
 
           if [ "$INPUT_MARKET" = "ALL" ]; then
             MARKETS="US KR"
