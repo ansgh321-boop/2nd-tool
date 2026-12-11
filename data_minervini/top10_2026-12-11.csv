@@ -1,0 +1,11 @@
+﻿Date,Ticker,Name,Sector,Status,Close,Change(%),RS_Rank,From_52W_High(%),From_52W_Low(%),MA50,MA150,MA200,VCP_Sign
+2026-12-11,PTC,PTC Inc.,Information Technology,최우선 후보 (트렌드 + VCP 수축),196.66,0.24,99.4,-0.25,81.25,194.1,154.98,152.65,True
+2026-12-11,TYL,Tyler Technologies,Information Technology,최우선 후보 (트렌드 + VCP 수축),418.07,-0.14,97.6,-11.04,54.43,392.74,344.23,343.66,True
+2026-12-11,LH,Labcorp,Health Care,최우선 후보 (트렌드 + VCP 수축),379.64,0.41,97.0,-2.36,56.41,352.04,311.94,300.33,True
+2026-12-11,ADP,Automatic Data Processing,Industrials,최우선 후보 (트렌드 + VCP 수축),313.99,-0.76,96.6,-4.04,69.22,298.61,265.13,249.75,True
+2026-12-11,VLTO,Veralto,Industrials,최우선 후보 (트렌드 + VCP 수축),115.84,0.28,96.2,-5.05,45.15,110.74,98.06,95.94,True
+2026-12-11,MCK,McKesson,Health Care,최우선 후보 (트렌드 + VCP 수축),1081.0,-0.06,95.2,-3.53,49.83,1026.9,891.67,886.74,True
+2026-12-11,AMGN,Amgen,Health Care,최우선 후보 (트렌드 + VCP 수축),472.97,0.28,94.6,-3.19,55.39,449.35,399.75,386.29,True
+2026-12-11,WTW,Willis Towers Watson,Financials,최우선 후보 (트렌드 + VCP 수축),348.12,0.46,94.2,-3.79,45.7,327.98,305.11,299.98,True
+2026-12-11,MA,Mastercard,Financials,최우선 후보 (트렌드 + VCP 수축),663.74,0.06,94.0,-2.7,43.34,635.0,569.57,553.07,True
+2026-12-11,ABBV,AbbVie,Health Care,최우선 후보 (트렌드 + VCP 수축),294.05,0.35,93.2,-2.95,56.21,286.32,256.94,244.81,True
