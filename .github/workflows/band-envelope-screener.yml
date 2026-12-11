@@ -8,9 +8,9 @@ on:
         required: true
         default: "US"
       env_pct:
-        description: "엔벨로프 비율 (예: 0.05 = 5% 하단)"
+        description: "엔벨로프 비율 (예: 0.01 = 1% 하단)"
         required: true
-        default: "0.05"
+        default: "0.01"
   schedule:
     - cron: "30 22 * * *"
 
