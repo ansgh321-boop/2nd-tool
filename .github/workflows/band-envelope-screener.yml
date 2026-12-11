@@ -7,10 +7,6 @@ on:
         description: "시장 선택 (US, KR, ALL)"
         required: true
         default: "US"
-      env_pct:
-        description: "엔벨로프 비율 (예: 0.01 = 1% 하단)"
-        required: true
-        default: "0.01"
   schedule:
     - cron: "30 22 * * *"
 
@@ -43,7 +39,6 @@ jobs:
 
           INPUT_MARKET="${{ github.event.inputs.market || 'US' }}"
           INPUT_MARKET="${INPUT_MARKET^^}"
-          ENV_PCT="${{ github.event.inputs.env_pct || '0.01' }}"
 
           if [ "$INPUT_MARKET" = "ALL" ]; then
             MARKETS="US KR"
@@ -55,7 +50,7 @@ jobs:
             python band-envelope-screener/screener.py \
               --market "$M" \
               --direction "lower" \
-              --env "$ENV_PCT" \
+              --env "0.01" \
               --output "band-envelope-screener/output/signals_${M}.csv"
           done
 
