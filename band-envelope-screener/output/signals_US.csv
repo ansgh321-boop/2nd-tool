@@ -1,1 +1,2 @@
-﻿
+﻿ticker,signal,signal_date,close,sma20,disparity_pct,bb_lower,env_lower
+AAPL,LOWER_BREAKDOWN,2026-12-10,341.43,351.17,-2.77,342.55,347.66
