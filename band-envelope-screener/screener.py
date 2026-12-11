@@ -22,7 +22,7 @@ import yfinance as yf
 class ScreenerConfig:
     period: int = 20          # 이동평균 기간
     bb_std: float = 2.0       # 볼린저 밴드 표준편차 배수
-    env_pct: float = 0.05     # 엔벨로프 비율 (0.05 = ±5%)
+    env_pct: float = 0.05     # 엔벨로프 비율 (0.05 = 5% 하단)
     direction: str = "lower"  # "lower" (하단 이탈 전용)
     lookback: int = 1         # 최근 N일 이내 발생 여부 (1 = 당일/최근 종가 기준)
 
@@ -172,13 +172,13 @@ def screen_tickers(tickers: Iterable[str], cfg: ScreenerConfig, market: str = "U
 
 
 def send_email_report(df_signals: pd.DataFrame, market: str, csv_path: str) -> None:
-    """기존 전략들과 동일한 시크릿 환경변수로 메일 리포트를 발송합니다."""
-    gmail_user = os.getenv("GMAIL_USER")
-    gmail_pw = os.getenv("GMAIL_APP_PASSWORD")
-    recipient = os.getenv("RECIPIENT_EMAIL", gmail_user)
+    """기존 전략들과 동일한 EMAIL_ADDRESS / EMAIL_PASSWORD 환경변수로 메일을 발송합니다."""
+    sender_email = os.getenv("EMAIL_ADDRESS") or os.getenv("GMAIL_USER")
+    sender_pw = os.getenv("EMAIL_PASSWORD") or os.getenv("GMAIL_APP_PASSWORD")
+    recipient = os.getenv("RECIPIENT_EMAIL") or sender_email
 
-    if not gmail_user or not gmail_pw:
-        print("[INFO] GMAIL_USER 또는 GMAIL_APP_PASSWORD가 없어 메일 발송을 건너뜁니다.")
+    if not sender_email or not sender_pw:
+        print("[INFO] EMAIL_ADDRESS 또는 EMAIL_PASSWORD가 없어 메일 발송을 건너뜁니다.")
         return
 
     today_str = pd.Timestamp.now(tz="Asia/Seoul").strftime("%Y-%m-%d")
@@ -198,7 +198,7 @@ def send_email_report(df_signals: pd.DataFrame, market: str, csv_path: str) -> N
 
     msg = EmailMessage()
     msg["Subject"] = subject
-    msg["From"] = gmail_user
+    msg["From"] = sender_email
     msg["To"] = recipient
     msg.set_content(body)
 
@@ -212,7 +212,7 @@ def send_email_report(df_signals: pd.DataFrame, market: str, csv_path: str) -> N
             )
 
     with smtplib.SMTP_SSL("smtp.gmail.com", 465) as smtp:
-        smtp.login(gmail_user, gmail_pw)
+        smtp.login(sender_email, sender_pw)
         smtp.send_message(msg)
 
     print(f"[INFO] 이메일 리포트 발송 완료 -> {recipient}")
