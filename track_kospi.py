@@ -303,10 +303,39 @@ def main():
     out_df = pd.DataFrame(csv_rows)[csv_cols] if csv_rows else pd.DataFrame(columns=csv_cols)
     out_df.to_csv(f"{OUTPUT_DIR}/latest_candidates.csv", index=False, encoding="utf-8-sig")
 
-    if csv_rows:
-        print(f"저장 완료: {OUTPUT_DIR}/latest_candidates.csv (BB+엔벨로프 이탈/재진입 총 {len(csv_rows)}행)")
-    else:
-        print(f"저장 완료: {OUTPUT_DIR}/latest_candidates.csv (BB+엔벨로프 동시 이탈/재진입 종목 0개)")
+    def format_group(title: str, items: list[dict]) -> list[str]:
+        ok_cnt = sum(1 for x in items if x["All_OK"])
+        sec = [f"{title} (이탈·재진입 {len(items)}개 / 정식 충족 {ok_cnt}개)"]
+        if not items:
+            sec.append("  · BB+엔벨로프 동시 이탈 또는 재진입 종목 0개 (관망)")
+            return sec
+        for idx, it in enumerate(items, 1):
+            sec.append(
+                f"{idx}. {it['Name']}({it['Code']}) | {it['Status']}\n"
+                f"   1차:{it['Close(1차_50%)']:,}({it['Change(%)']:+}%) | "
+                f"2차:{it['2차매수(-5%_25%)']:,} | 3차:{it['3차매수(-10%_25%)']:,} | "
+                f"손절:{it['전량손절(-10%)']:,}\n"
+                f"   익절:{it[tp_col]:,} | BB하단:{it['BB_Lower']:,} | "
+                f"엔벨({it['Env_Pct(%)']}%):{it['Env_Lower']:,}({it['Gap_vs_Lower(%)']:+}%) | "
+                f"[참고]이격:{it[disp_col]}% | 거래대금:{it['20일평균거래대금(억)']}억"
+            )
+        return sec
+
+    lines = [
+        f"=== [코스피 BB+엔벨로프 {MA_WINDOW}일선] {latest_date} 1억↑ / 10억↑ TOP 10 ===",
+        f"기준: BB({MA_WINDOW}, {BB_STD}) + 엔벨로프(일반 {int(ENV_NORMAL_PCT*100)}% / 고변동 {int(ENV_HIGH_VOL_PCT*100)}%) 동시 이탈·재진입 + MACD 음수 축소 + 멈춤 캔들",
+        f"스캔: 보통주 {total_stocks}개 (조건 해당: 1억↑ {len(low_records)}개 / 10억↑ {len(high_records)}개)",
+        "",
+        *format_group(f"[1] 거래대금 {LOW_VALUE_EOK:g}억↑ TOP 10", top10_1eok),
+        "",
+        *format_group(f"[2] 거래대금 {HIGH_VALUE_EOK:g}억↑ TOP 10", top10_10eok),
+    ]
+
+    summary_text = "\n".join(lines)
+    with open(f"{OUTPUT_DIR}/daily_report_summary.txt", "w", encoding="utf-8") as f:
+        f.write(summary_text)
+
+    print(summary_text)
 
 
 if __name__ == "__main__":
