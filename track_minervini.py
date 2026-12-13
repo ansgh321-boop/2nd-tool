@@ -17,6 +17,10 @@ STRICT_VOL_RATIO_MAX = 75.0    # 최근 5일 평균 거래량 < 50일 평균의 
 BASIC_VOL_RATIO_MAX = 85.0     # 일반 VCP 거래량 기준 (85%)
 RANGE_CONTRACT_RATIO = 0.85    # 최근 10일 일평균 진폭 < 직전 20일 평균의 85%
 
+# 인수합병(M&A) 피인수 고정주 차단 하한선 (PTC 같은 함정 제외)
+MIN_BOX_10D_PCT = 1.5          # 최근 10일 전체 박스권 진폭 최소 1.5% 이상
+MIN_ADR_20D_PCT = 0.8          # 최근 20일 평균 일중 변동폭(ADR) 최소 0.8% 이상
+
 
 def get_sp500_info() -> pd.DataFrame:
     """위키피디아에서 최신 S&P 500 종목 티커와 섹터 정보를 가져옵니다."""
@@ -72,7 +76,7 @@ def extract_ticker_df(data: pd.DataFrame, ticker: str) -> pd.DataFrame | None:
 
 
 def screen_minervini(sp500_df: pd.DataFrame) -> pd.DataFrame:
-    """미너비니 트렌드 템플릿 8조건 + 정밀 VCP(저점 지지 · 박스 8.5%↓ · 거래량 75%↓ · T-1 완성봉)"""
+    """미너비니 트렌드 템플릿 8조건 + 정밀 VCP + 피인수 고정주 차단"""
     tickers = sp500_df["Ticker"].tolist()
     sector_map = dict(zip(sp500_df["Ticker"], sp500_df["GICS Sector"]))
     name_map = dict(zip(sp500_df["Ticker"], sp500_df["Security"]))
@@ -91,7 +95,6 @@ def screen_minervini(sp500_df: pd.DataFrame) -> pd.DataFrame:
 
     is_open_now, et_today = is_us_market_open_now()
 
-    # 1차 패스: 종목별 정제 데이터 수집 및 결측 없는 6개월 수익률(RS) 계산
     cleaned_map: dict[str, pd.DataFrame] = {}
     ret_6m_map: dict[str, float] = {}
     latest_date = et_today.strftime("%Y-%m-%d")
@@ -164,39 +167,44 @@ def screen_minervini(sp500_df: pd.DataFrame) -> pd.DataFrame:
         range_prev20d = float(daily_range_pct.iloc[-30:-10].mean())
         range_contract = range_10d < (range_prev20d * RANGE_CONTRACT_RATIO)
 
-        # 1) 최근 10일 전체 박스권 진폭 (8.5% 이하 초압축 확인)
+        # 1) 최근 10일 전체 박스권 진폭 (1.5% 이상 ~ 8.5% 이하)
         box_high_10d = float(c_high.iloc[-10:].max())
         box_low_10d = float(c_low.iloc[-10:].min())
         comp_last_close = float(c_close.iloc[-1])
         box_range_10d_pct = ((box_high_10d - box_low_10d) / comp_last_close) * 100.0 if comp_last_close > 0 else 99.0
-        box_tight = box_range_10d_pct <= STRICT_BOX_MAX_PCT
 
-        # 2) 계단식 저점 이탈 차단 (최근 10일 저점 >= 직전 20일 구간 저점)
+        # 2) 20일 ADR(%) 및 피인수/가격고정주 차단 필터
+        adr_series = ((c_high - c_low) / c_low.replace(0, pd.NA)) * 100.0
+        adr_20d = float(adr_series.iloc[-20:].mean())
+        not_pinned = (box_range_10d_pct >= MIN_BOX_10D_PCT) and (adr_20d >= MIN_ADR_20D_PCT)
+        box_tight = (MIN_BOX_10D_PCT <= box_range_10d_pct <= STRICT_BOX_MAX_PCT)
+
+        # 3) 계단식 저점 이탈 차단 (최근 10일 저점 >= 직전 20일 구간 저점)
         low_prev20d = float(c_low.iloc[-30:-10].min())
         no_cascading_low = box_low_10d >= low_prev20d
 
-        # 3) 거래량 완전 고갈 (최근 5일 평균 < 50일 평균 75%)
+        # 4) 거래량 완전 고갈 (최근 5일 평균 < 50일 평균 75%)
         vol_5d = float(c_vol.iloc[-5:].mean())
         vol_50d = float(c_vol.iloc[-50:].mean())
         vol_5d_ratio = (vol_5d / vol_50d * 100.0) if vol_50d > 0 else 100.0
         vol_dry_strict = vol_5d_ratio < STRICT_VOL_RATIO_MAX
         vol_dry_basic = vol_5d_ratio < BASIC_VOL_RATIO_MAX
 
-        vcp_strict = no_cascading_low and range_contract and box_tight and vol_dry_strict
-        vcp_basic = no_cascading_low and range_contract and vol_dry_basic
+        vcp_strict = not_pinned and no_cascading_low and range_contract and box_tight and vol_dry_strict
+        vcp_basic = not_pinned and no_cascading_low and range_contract and vol_dry_basic
 
         # 완성봉 기준 15일 피벗가 및 현재가 대비 피벗 거리(%)
         pivot_15d = float(c_high.iloc[-15:].max())
         pivot_gap_pct = ((c_now / pivot_15d) - 1.0) * 100.0 if pivot_15d > 0 else 0.0
 
-        # 등급 분류 (계단식 저점 이탈 종목은 후보에서 자동 탈락)
+        # 등급 분류 (피인수 고정주 및 계단식 저점 이탈 종목은 자동 탈락)
         if trend_template_ok and vcp_strict:
             priority = 0
             status = "★최우선 후보 (정밀VCP · 발사대기)"
         elif trend_template_ok and vcp_basic:
             priority = 1
             status = "최우선 후보 (일반VCP · 저점지지)"
-        elif trend_template_ok and no_cascading_low:
+        elif trend_template_ok and no_cascading_low and not_pinned:
             priority = 2
             status = "트렌드 충족 (저점지지 · 수축대기)"
         else:
@@ -222,6 +230,7 @@ def screen_minervini(sp500_df: pd.DataFrame) -> pd.DataFrame:
             "VCP_Low": round(box_low_10d, 2),
             "Box_10D(%)": round(box_range_10d_pct, 2),
             "Vol_5D_Ratio(%)": round(vol_5d_ratio, 1),
+            "ADR_20D(%)": round(adr_20d, 2),
             "From_52W_High(%)": round(pct_from_high, 2),
             "From_52W_Low(%)": round(pct_from_low, 2),
             "MA50": round(m50, 2),
@@ -229,6 +238,7 @@ def screen_minervini(sp500_df: pd.DataFrame) -> pd.DataFrame:
             "MA200": round(m200, 2),
             "VCP_Sign": vcp_strict,
             "No_Cascading_Low": no_cascading_low,
+            "Not_Pinned": not_pinned,
         })
 
     df = pd.DataFrame(results)
@@ -263,6 +273,7 @@ def main():
 
     trade_date = str(result_df["Date"].iloc[0])
     candidates_df = result_df[result_df["Status"] != ""].copy()
+    pinned_excluded = result_df[~result_df["Not_Pinned"]]["Ticker"].tolist()
     top10_df = candidates_df.head(TOP_N)[output_cols] if not candidates_df.empty else pd.DataFrame(columns=output_cols)
 
     result_df.to_csv(f"{OUTPUT_DIR}/minervini_all_{trade_date}.csv", index=False, encoding="utf-8-sig")
@@ -273,8 +284,8 @@ def main():
     basic_cnt = int((candidates_df["Priority"] == 1).sum()) if not candidates_df.empty else 0
     print(
         f"\n저장 완료: {OUTPUT_DIR}/latest_candidates.csv "
-        f"(전체 {len(result_df)}개 / 저점지지 후보 {len(candidates_df)}개 "
-        f"[정밀VCP {strict_cnt} · 일반VCP {basic_cnt}] → TOP {len(top10_df)} 저장)"
+        f"(전체 {len(result_df)}개 / 피인수·고정주 제외 {len(pinned_excluded)}개: {pinned_excluded[:5]} / "
+        f"후보 {len(candidates_df)}개 [정밀VCP {strict_cnt} · 일반VCP {basic_cnt}] → TOP {len(top10_df)} 저장)"
     )
 
     if not top10_df.empty:
