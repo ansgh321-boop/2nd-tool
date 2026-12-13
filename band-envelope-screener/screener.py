@@ -1,18 +1,8 @@
-from __future__ import annotations
-
-import argparse
-from dataclasses import dataclass
-from email.message import EmailMessage
 import os
-import smtplib
-from typing import Iterable
-import urllib.request
-
-try:
-    import FinanceDataReader as fdr
-except ImportError:
-    fdr = None
-
+import re
+from dataclasses import dataclass
+from io import StringIO
+import requests
 import numpy as np
 import pandas as pd
 import yfinance as yf
@@ -20,318 +10,300 @@ import yfinance as yf
 
 @dataclass
 class ScreenerConfig:
-    period: int = 20          # 이동평균 기간
-    bb_std: float = 2.0       # 볼린저 밴드 표준편차 배수
-    env_pct: float = 0.01     # 엔벨로프 비율 고정 (0.01 = 1% 하단)
-    direction: str = "lower"  # "lower" (하단 이탈 전용)
-    lookback: int = 1         # 최근 N일 이내 발생 여부 (1 = 당일/최근 종가 기준)
+    bb_window: int = 20
+    bb_std: float = 2.0
+    env_window: int = 20
+    us_dev_normal: float = 0.10      # 미국 일반 섹터 10%
+    us_dev_high_vol: float = 0.15    # 미국 고변동성/중소형 15%
+    kr_dev_normal: float = 0.15      # 코스피 일반 업종 15%
+    kr_dev_high_vol: float = 0.20    # 코스피 고변동성 업종 20%
+    kr_min_val_eok: float = 10.0     # 코스피 20일 평균 거래대금 최소 10억 원
+    chunk_size: int = 80
+    output_dir: str = "data_bb_env"
 
 
-def _flatten_columns(df: pd.DataFrame) -> pd.DataFrame:
-    """yfinance가 MultiIndex 컬럼을 돌려줄 때 단일 컬럼명으로 정리합니다."""
-    if df is None or df.empty:
-        return pd.DataFrame()
+US_HIGH_VOL_SECTORS = {
+    "Information Technology",
+    "Communication Services",
+    "Consumer Discretionary",
+    "Health Care",
+}
+
+KR_HIGH_VOL_KEYWORDS = [
+    "반도체", "전기전자", "전자", "소프트웨어", "인터넷", "게임", "엔터", "미디어",
+    "의약품", "제약", "바이오", "헬스케어", "의료", "2차전지", "배터리", "화학",
+    "IT", "통신장비", "로봇", "방산", "우주", "항공", "신재생", "태양광",
+]
+
+
+def get_us_universe() -> pd.DataFrame:
+    headers = {"User-Agent": "Mozilla/5.0"}
+    url = "https://en.wikipedia.org/wiki/List_of_S%26P_500_companies"
+    resp = requests.get(url, headers=headers, timeout=15)
+    resp.raise_for_status()
+    for tbl in pd.read_html(StringIO(resp.text)):
+        sym_col = next((c for c in tbl.columns if "Symbol" in str(c) or "Ticker" in str(c)), None)
+        sec_col = next((c for c in tbl.columns if "Security" in str(c) or "Company" in str(c)), None)
+        gics_col = next((c for c in tbl.columns if "GICS Sector" in str(c) or "Sector" in str(c)), None)
+        if sym_col and sec_col and gics_col and len(tbl) >= 450:
+            return pd.DataFrame({
+                "Market": "US",
+                "Code": tbl[sym_col].astype(str).str.strip().str.replace(".", "-", regex=False),
+                "Ticker": tbl[sym_col].astype(str).str.strip().str.replace(".", "-", regex=False),
+                "Name": tbl[sec_col].astype(str).str.strip(),
+                "Sector": tbl[gics_col].astype(str).str.strip(),
+            })
+    raise ValueError("S&P 500 유니버스 로드 실패")
+
+
+def get_kospi_universe(top_n: int = 500) -> pd.DataFrame:
+    headers = {"User-Agent": "Mozilla/5.0"}
+    rows, seen = [], set()
+    for page in range(1, 25):
+        url = f"https://finance.naver.com/sise/sise_market_sum.naver?sosok=0&page={page}"
+        resp = requests.get(url, headers=headers, timeout=15)
+        resp.encoding = "euc-kr"
+        matches = re.findall(r'href="/item/main\.naver\?code=(\d{6})"[^>]*>([^<]+)</a>', resp.text)
+        if not matches:
+            break
+        added = 0
+        for code, name in matches:
+            name = name.strip()
+            if not name or code in seen:
+                continue
+            seen.add(code)
+            added += 1
+            if code.endswith("0") and "스팩" not in name:
+                rows.append({
+                    "Market": "KR",
+                    "Code": code,
+                    "Ticker": f"{code}.KS",
+                    "Name": name,
+                    "Sector": "코스피",
+                })
+                if len(rows) >= top_n:
+                    return pd.DataFrame(rows)
+        if added == 0:
+            break
+    return pd.DataFrame(rows)
+
+
+def fetch_ohlcv(tickers: list[str], period: str = "4mo") -> dict[str, pd.DataFrame]:
+    result: dict[str, pd.DataFrame] = {}
+    if not tickers:
+        return result
+    try:
+        raw = yf.download(
+            tickers,
+            period=period,
+            interval="1d",
+            auto_adjust=True,
+            progress=False,
+            threads=True,
+        )
+    except Exception as e:
+        print(f"yfinance 다운로드 예외 건너뜀: {e}")
+        return result
+
+    if raw is None or raw.empty:
+        return result
+
+    is_multi = isinstance(raw.columns, pd.MultiIndex)
+    for t in tickers:
+        try:
+            if is_multi:
+                if "Close" not in raw.columns.get_level_values(0) or t not in raw["Close"].columns:
+                    continue
+                sub = pd.DataFrame({
+                    "Open": raw["Open"][t],
+                    "High": raw["High"][t],
+                    "Low": raw["Low"][t],
+                    "Close": raw["Close"][t],
+                    "Volume": raw["Volume"][t],
+                }).dropna()
+            else:
+                if len(tickers) != 1:
+                    continue
+                sub = raw[["Open", "High", "Low", "Close", "Volume"]].dropna()
+            if len(sub) >= 35:
+                result[t] = sub
+        except Exception:
+            continue
+    return result
+
+
+def compute_indicators(df: pd.DataFrame, cfg: ScreenerConfig, dev_rate: float) -> pd.DataFrame:
     out = df.copy()
-    if isinstance(out.columns, pd.MultiIndex):
-        out.columns = out.columns.get_level_values(0)
-    out = out.loc[:, ~out.columns.duplicated()].copy()
+    close = out["Close"]
+
+    # 볼린저밴드 (20, 2.0)
+    bb_mid = close.rolling(cfg.bb_window).mean()
+    bb_sd = close.rolling(cfg.bb_window).std(ddof=0)
+    out["BB_Mid"] = bb_mid
+    out["BB_Lower"] = bb_mid - cfg.bb_std * bb_sd
+
+    # 엔벨로프 (20, dev_rate)
+    env_mid = close.rolling(cfg.env_window).mean()
+    out["Env_Mid"] = env_mid
+    out["Env_Lower"] = env_mid * (1.0 - dev_rate)
+    out["Disp20"] = (close / env_mid) * 100.0
+
+    # MACD (12, 26, 9)
+    ema12 = close.ewm(span=12, adjust=False).mean()
+    ema26 = close.ewm(span=26, adjust=False).mean()
+    macd = ema12 - ema26
+    out["MACD_Hist"] = macd - macd.ewm(span=9, adjust=False).mean()
     return out
 
 
-def compute_indicators(df: pd.DataFrame, cfg: ScreenerConfig) -> pd.DataFrame:
-    """종가 기준 볼린저 밴드 및 엔벨로프(1%) 하단 동시 이탈 지표를 계산합니다."""
-    clean_df = _flatten_columns(df)
-    if clean_df.empty or "Close" not in clean_df.columns:
-        return pd.DataFrame()
-
-    data = clean_df[["Close"]].copy()
-    if isinstance(data["Close"], pd.DataFrame):
-        data["Close"] = data["Close"].iloc[:, 0]
-
-    data["Close"] = pd.to_numeric(data["Close"], errors="coerce")
-    data = data.dropna(subset=["Close"]).copy()
-    if len(data) < cfg.period + cfg.lookback:
-        return pd.DataFrame()
-
-    # 1. 볼린저 밴드 하단 (20 SMA - k * Std)
-    sma = data["Close"].rolling(window=cfg.period).mean()
-    std = data["Close"].rolling(window=cfg.period).std(ddof=0)
-    data["bb_mid"] = sma
-    data["bb_lower"] = sma - (cfg.bb_std * std)
-
-    # 2. 엔벨로프 하단 (20 SMA * (1 - 0.01))
-    data["env_lower"] = sma * (1.0 - cfg.env_pct)
-
-    # 3. 볼린저 밴드 하단 + 엔벨로프 하단 동시 이탈 여부
-    data["break_lower"] = (data["Close"] < data["bb_lower"]) & (data["Close"] < data["env_lower"])
-
-    return data.dropna()
+def get_dev_rate(market: str, sector: str, name: str, cfg: ScreenerConfig) -> float:
+    if market == "US":
+        return cfg.us_dev_high_vol if sector in US_HIGH_VOL_SECTORS else cfg.us_dev_normal
+    text = f"{sector} {name}"
+    return cfg.kr_dev_high_vol if any(kw in text for kw in KR_HIGH_VOL_KEYWORDS) else cfg.kr_dev_normal
 
 
-def _normalize_tickers(raw_list: Iterable[str]) -> list[str]:
-    cleaned: list[str] = []
-    seen: set[str] = set()
-    for item in raw_list:
-        sym = str(item).strip().upper().replace(".", "-")
-        if not sym or sym in {"NAN", "NONE", "SYMBOL", "TICKER"}:
-            continue
-        if sym not in seen:
-            seen.add(sym)
-            cleaned.append(sym)
-    return cleaned
+def evaluate_ticker(row, df: pd.DataFrame, cfg: ScreenerConfig) -> dict | None:
+    dev_rate = get_dev_rate(row.Market, row.Sector, row.Name, cfg)
+    ind = compute_indicators(df, cfg, dev_rate)
 
+    if pd.isna(ind["Env_Lower"].iloc[-2]) or pd.isna(ind["BB_Lower"].iloc[-1]):
+        return None
 
-def get_sp500_tickers_stable() -> list[str]:
-    """여러 소스를 순서대로 시도해 S&P 500 종목 목록을 안정적으로 불러옵니다."""
-    headers = {
-        "User-Agent": (
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
-        )
+    o = float(ind["Open"].iloc[-1])
+    h = float(ind["High"].iloc[-1])
+    l = float(ind["Low"].iloc[-1])
+    c = float(ind["Close"].iloc[-1])
+    prev_l = float(ind["Low"].iloc[-2])
+    prev_c = float(ind["Close"].iloc[-2])
+
+    # 코스피 최소 유동성 필터 (20일 평균 거래대금 10억 원 이상)
+    if row.Market == "KR":
+        avg_val_eok = float(((ind["Close"] * ind["Volume"]) / 1e8).rolling(20).mean().iloc[-1])
+        if np.isnan(avg_val_eok) or avg_val_eok < cfg.kr_min_val_eok:
+            return None
+    else:
+        avg_val_eok = 0.0
+
+    bb_lower = float(ind["BB_Lower"].iloc[-1])
+    env_lower = float(ind["Env_Lower"].iloc[-1])
+    prev_env_lower = float(ind["Env_Lower"].iloc[-2])
+    prev_bb_lower = float(ind["BB_Lower"].iloc[-2])
+
+    # ① BB + 엔벨로프 동시 이탈 (종가 또는 저가 기준)
+    both_break_close = (c < bb_lower) and (c < env_lower)
+    both_touch_low = (l <= bb_lower) and (l <= env_lower)
+
+    # ② 동시 이탈/터치 후 하단선 재진입 + MACD 축소 + 하락 멈춤 캔들
+    touched_both_prev = (prev_l <= prev_bb_lower) and (prev_l <= prev_env_lower)
+    reentry_ok = touched_both_prev and (c > env_lower)
+
+    hist_curr = float(ind["MACD_Hist"].iloc[-1])
+    hist_prev = float(ind["MACD_Hist"].iloc[-2])
+    macd_shrinking = (hist_curr < 0) and (hist_curr > hist_prev)
+
+    candle_range = h - l
+    lower_wick = min(o, c) - l
+    body = abs(c - o)
+    candle_ok = (
+        (candle_range > 0 and (lower_wick / candle_range) >= 0.35 and lower_wick >= body)
+        or ((c > o) and (l >= prev_l * 0.995))
+    )
+
+    if not (both_break_close or both_touch_low or reentry_ok):
+        return None
+
+    if reentry_ok and macd_shrinking and candle_ok:
+        signal_type = "★반등확정 (BB+Env 재진입+MACD+캔들)"
+        rank = 0
+    elif reentry_ok:
+        signal_type = "재진입 (BB+Env 하단 복귀 · MACD/캔들 대기)"
+        rank = 1
+    elif both_break_close:
+        signal_type = "동시이탈 (BB+Env 종가 하단 이탈)"
+        rank = 2
+    else:
+        signal_type = "장중터치 (BB+Env 하단 장중 터치)"
+        rank = 3
+
+    price_fmt = round(c, 2) if row.Market == "US" else int(round(c))
+    bb_fmt = round(bb_lower, 2) if row.Market == "US" else int(round(bb_lower))
+    env_fmt = round(env_lower, 2) if row.Market == "US" else int(round(env_lower))
+    ma20_fmt = round(float(ind["Env_Mid"].iloc[-1]), 2) if row.Market == "US" else int(round(float(ind["Env_Mid"].iloc[-1])))
+
+    return {
+        "Date": ind.index.max().strftime("%Y-%m-%d"),
+        "Market": row.Market,
+        "Code": row.Code,
+        "Name": row.Name,
+        "Sector": row.Sector,
+        "Rank": rank,
+        "Signal": signal_type,
+        "Close": price_fmt,
+        "Change(%)": round(((c - prev_c) / prev_c) * 100, 2),
+        "BB_Lower(20,2)": bb_fmt,
+        "Env_Lower": env_fmt,
+        "Env_Dev(%)": int(round(dev_rate * 100)),
+        "MA20(목표)": ma20_fmt,
+        "Disp20_Ref": round(float(ind["Disp20"].iloc[-1]), 2),
+        "MACD_Hist": round(hist_curr, 4),
+        "20일거래대금(억)": round(avg_val_eok, 1) if row.Market == "KR" else None,
     }
 
-    # 1차: Wikipedia S&P 500 목록
-    wiki_url = "https://en.wikipedia.org/wiki/List_of_S%26P_500_companies"
-    try:
-        req = urllib.request.Request(wiki_url, headers=headers)
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            html_text = resp.read().decode("utf-8", errors="ignore")
-        tables = pd.read_html(html_text)
-        for tbl in tables:
-            if "Symbol" in tbl.columns:
-                syms = _normalize_tickers(tbl["Symbol"].tolist())
-                if len(syms) >= 450:
-                    print(f"[INFO] S&P 500 목록 로드 성공 (Wikipedia): {len(syms)}개")
-                    return syms
-    except Exception as exc:
-        print(f"[WARN] Wikipedia S&P 500 조회 실패, 대체 소스 시도: {exc}")
 
-    # 2차: 공개 CSV(DataHub / GitHub datasets)
-    csv_urls = [
-        "https://raw.githubusercontent.com/datasets/s-and-p-500-companies/main/data/constituents.csv",
-        "https://datahub.io/core/s-and-p-500-companies/r/constituents.csv",
+def main():
+    cfg = ScreenerConfig()
+    os.makedirs(cfg.output_dir, exist_ok=True)
+
+    us_df = get_us_universe()
+    kr_df = get_kospi_universe(top_n=500)
+    universe = pd.concat([us_df, kr_df], ignore_index=True)
+
+    hits = []
+    for start in range(0, len(universe), cfg.chunk_size):
+        chunk = universe.iloc[start:start + cfg.chunk_size]
+        ohlcv_map = fetch_ohlcv(chunk["Ticker"].tolist(), period="4mo")
+        for row in chunk.itertuples(index=False):
+            df = ohlcv_map.get(row.Ticker)
+            if df is None:
+                continue
+            res = evaluate_ticker(row, df, cfg)
+            if res:
+                hits.append(res)
+
+    cols = [
+        "Date", "Market", "Code", "Name", "Sector", "Signal",
+        "Close", "Change(%)", "BB_Lower(20,2)", "Env_Lower", "Env_Dev(%)",
+        "MA20(목표)", "Disp20_Ref", "MACD_Hist", "20일거래대금(억)",
     ]
-    for url in csv_urls:
-        try:
-            req = urllib.request.Request(url, headers=headers)
-            with urllib.request.urlopen(req, timeout=15) as resp:
-                csv_df = pd.read_csv(resp)
-            for col in ("Symbol", "symbol", "Ticker", "ticker"):
-                if col in csv_df.columns:
-                    syms = _normalize_tickers(csv_df[col].tolist())
-                    if len(syms) >= 450:
-                        print(f"[INFO] S&P 500 목록 로드 성공 (CSV): {len(syms)}개")
-                        return syms
-        except Exception as exc:
-            print(f"[WARN] CSV 소스({url}) 조회 실패: {exc}")
 
-    # 3차: 최소 안전 백업 리스트
-    fallback = _normalize_tickers(
-        ["AAPL", "MSFT", "NVDA", "AMZN", "GOOGL", "META", "TSLA", "PLTR", "REGN", "ORCL"]
-    )
-    print(f"[WARN] 외부 목록 조회 실패로 백업 리스트 사용: {len(fallback)}개")
-    return fallback
-
-
-def get_default_tickers(market: str) -> list[str]:
-    """시장별 기본 종목 리스트를 반환합니다."""
-    m = market.upper()
-    if m in {"KR", "KOSPI", "KOSDAQ"}:
-        if fdr is not None:
-            try:
-                listing = fdr.StockListing("KRX")
-                if not listing.empty and "Code" in listing.columns:
-                    syms = _normalize_tickers(listing["Code"].head(150).tolist())
-                    if syms:
-                        return syms
-            except Exception as exc:
-                print(f"[WARN] KRX 목록 조회 실패, 기본 샘플 사용: {exc}")
-        return ["005930", "000660", "035420", "035720"]
-    return get_sp500_tickers_stable()
-
-
-def _download_us_batch(tickers: list[str], start: str = "2026-01-01") -> dict[str, pd.DataFrame]:
-    """미국장 종목을 청크 단위로 일괄 다운로드해 속도와 안정성을 높입니다."""
-    frames: dict[str, pd.DataFrame] = {}
-    chunk_size = 100
-
-    for i in range(0, len(tickers), chunk_size):
-        chunk = tickers[i : i + chunk_size]
-        try:
-            batch_df = yf.download(
-                tickers=chunk,
-                start=start,
-                progress=False,
-                auto_adjust=True,
-                group_by="ticker",
-                threads=True,
-            )
-            if batch_df is None or batch_df.empty:
-                continue
-
-            if len(chunk) == 1:
-                frames[chunk[0]] = _flatten_columns(batch_df)
-            elif isinstance(batch_df.columns, pd.MultiIndex):
-                top_level = set(batch_df.columns.get_level_values(0))
-                for t in chunk:
-                    if t in top_level:
-                        frames[t] = _flatten_columns(batch_df[t])
-        except Exception as exc:
-            print(f"[WARN] 배치 다운로드 일부 실패({i}~{i+len(chunk)}): {exc}")
-
-    return frames
-
-
-def screen_tickers(tickers: Iterable[str], cfg: ScreenerConfig, market: str = "US") -> pd.DataFrame:
-    """종목 리스트를 순회하며 볼린저+엔벨로프(1%) 하단 동시 이탈 종목을 필터링합니다."""
-    clean_tickers = _normalize_tickers(tickers)
-    results: list[dict] = []
-
-    us_batch: dict[str, pd.DataFrame] = {}
-    if market.upper() == "US" and len(clean_tickers) > 1:
-        us_batch = _download_us_batch(clean_tickers)
-
-    for ticker in clean_tickers:
-        try:
-            if market.upper() == "US" and ticker in us_batch:
-                df = us_batch[ticker]
-            elif market.upper() in {"KR", "KOSPI", "KOSDAQ"}:
-                if fdr is None:
-                    raise RuntimeError("FinanceDataReader가 설치되어 있지 않습니다.")
-                df = fdr.DataReader(ticker, start="2026-01-01")
-            else:
-                df = yf.download(ticker, start="2026-01-01", progress=False, auto_adjust=True)
-
-            ind = compute_indicators(df, cfg)
-            if ind.empty:
-                continue
-
-            recent = ind.tail(cfg.lookback)
-            lower_hits = recent[recent["break_lower"]]
-
-            if cfg.direction == "lower" and not lower_hits.empty:
-                signal_row = lower_hits.iloc[-1]
-                last_row = ind.iloc[-1]
-                close_val = float(last_row["Close"])
-                sma_val = float(last_row["bb_mid"])
-                disparity_pct = ((close_val - sma_val) / sma_val) * 100.0 if sma_val else 0.0
-
-                results.append(
-                    {
-                        "ticker": ticker,
-                        "signal": "LOWER_BREAKDOWN",
-                        "signal_date": signal_row.name.strftime("%Y-%m-%d"),
-                        "close": round(close_val, 2),
-                        "sma20": round(sma_val, 2),
-                        "disparity_pct": round(disparity_pct, 2),
-                        "bb_lower": round(float(last_row["bb_lower"]), 2),
-                        "env_lower": round(float(last_row["env_lower"]), 2),
-                    }
-                )
-        except Exception as exc:
-            print(f"[WARN] {ticker} 처리 실패: {exc}")
-
-    if not results:
-        return pd.DataFrame()
-
-    return pd.DataFrame(results).sort_values(["disparity_pct", "ticker"]).reset_index(drop=True)
-
-
-def send_email_report(df_signals: pd.DataFrame, market: str, csv_path: str) -> None:
-    """기존 전략들과 동일한 EMAIL_ADDRESS / EMAIL_PASSWORD 환경변수로 메일을 발송합니다."""
-    sender_email = os.getenv("EMAIL_ADDRESS") or os.getenv("GMAIL_USER")
-    sender_pw = os.getenv("EMAIL_PASSWORD") or os.getenv("GMAIL_APP_PASSWORD")
-    recipient = os.getenv("RECIPIENT_EMAIL") or sender_email
-
-    if not sender_email or not sender_pw:
-        print("[INFO] EMAIL_ADDRESS 또는 EMAIL_PASSWORD가 없어 메일 발송을 건너뜁니다.")
-        return
-
-    today_str = pd.Timestamp.now(tz="Asia/Seoul").strftime("%Y-%m-%d")
-    subject = f"[{market} 알림] 볼린저밴드+엔벨로프(1%) 하단 이탈 ({today_str})"
-
-    if df_signals.empty:
-        body = f"### [볼린저밴드 + 엔벨로프(1%) 하단 동시 이탈] ({today_str})\n\n조건 충족 종목 없음"
+    if hits:
+        hits_sorted = sorted(hits, key=lambda x: (x["Rank"], x["Market"], x["Disp20_Ref"]))
+        out_df = pd.DataFrame(hits_sorted)[cols]
     else:
-        try:
-            table_str = df_signals.to_markdown(index=False)
-        except Exception:
-            table_str = df_signals.to_string(index=False)
-        body = (
-            f"### [볼린저밴드 + 엔벨로프(1%) 하단 동시 이탈] ({today_str}) 포착 종목 ({len(df_signals)}개)\n\n"
-            f"{table_str}"
-        )
+        out_df = pd.DataFrame(columns=cols)
 
-    msg = EmailMessage()
-    msg["Subject"] = subject
-    msg["From"] = sender_email
-    msg["To"] = recipient
-    msg.set_content(body)
+    out_df.to_csv(f"{cfg.output_dir}/latest_candidates.csv", index=False, encoding="utf-8-sig")
 
-    if csv_path and os.path.exists(csv_path):
-        with open(csv_path, "rb") as f:
-            msg.add_attachment(
-                f.read(),
-                maintype="text",
-                subtype="csv",
-                filename=os.path.basename(csv_path),
+    lines = [
+        f"=== [BB(20,2) + 엔벨로프(10~20%)] 동시 이탈 · 재진입 스캔 ({len(hits)}건) ===",
+        "설정: 미국(S&P500) 10%/15% · 코스피(상위500, 거래대금 10억↑) 15%/20%",
+        "",
+    ]
+    if hits:
+        for i, item in enumerate(sorted(hits, key=lambda x: (x["Rank"], x["Disp20_Ref"]))[:30], 1):
+            unit = "$" if item["Market"] == "US" else "원"
+            lines.append(
+                f"{i}. [{item['Market']}] {item['Code']} ({item['Name']}) | {item['Signal']}\n"
+                f"   · 종가: {item['Close']}{unit} ({item['Change(%)']:+.2f}%) | BB하단: {item['BB_Lower(20,2)']}{unit} | Env하단(-{item['Env_Dev(%)']}%): {item['Env_Lower']}{unit} | 20일선: {item['MA20(목표)']}{unit}"
             )
-
-    with smtplib.SMTP_SSL("smtp.gmail.com", 465) as smtp:
-        smtp.login(sender_email, sender_pw)
-        smtp.send_message(msg)
-
-    print(f"[INFO] 이메일 리포트 발송 완료 -> {recipient}")
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Bollinger Band + Envelope (1%) Lower Breakdown Screener")
-    parser.add_argument(
-        "--market",
-        default="US",
-        type=str.upper,
-        choices=["KR", "US"],
-        help="시장 선택 (KR 또는 US)",
-    )
-    parser.add_argument("--period", type=int, default=20, help="이동평균 기간 (기본 20)")
-    parser.add_argument("--std", type=float, default=2.0, help="볼린저 밴드 표준편차 배수 (기본 2.0)")
-    parser.add_argument("--env", type=float, default=0.01, help="엔벨로프 비율 고정 (기본 0.01 = 1%)")
-    parser.add_argument(
-        "--direction",
-        default="lower",
-        type=str.lower,
-        choices=["lower"],
-        help="탐지 방향 (하단 이탈 전용: lower)",
-    )
-    parser.add_argument("--lookback", type=int, default=1, help="최근 N일 이내 발생 여부 (기본 1)")
-    parser.add_argument("--tickers", nargs="*", default=None, help="직접 지정할 종목 코드 목록")
-    parser.add_argument("--output", default="signals.csv", help="결과 저장 CSV 파일명")
-    args = parser.parse_args()
-
-    cfg = ScreenerConfig(
-        period=args.period,
-        bb_std=args.std,
-        env_pct=0.01,
-        direction="lower",
-        lookback=args.lookback,
-    )
-
-    tickers = args.tickers if args.tickers else get_default_tickers(args.market)
-    print(f"[INFO] 스캔 대상 종목 수 ({args.market}): {len(tickers)}개 (엔벨로프 하단: 1.0%)")
-    df_signals = screen_tickers(tickers, cfg, market=args.market)
-
-    output_dir = os.path.dirname(args.output)
-    if output_dir:
-        os.makedirs(output_dir, exist_ok=True)
-    df_signals.to_csv(args.output, index=False, encoding="utf-8-sig")
-
-    if df_signals.empty:
-        print(f"하단 이탈 조건을 충족하는 종목이 없습니다. (빈 결과 파일 '{args.output}' 저장 완료)")
     else:
-        print(df_signals.to_string(index=False))
-        print(f"\n결과가 '{args.output}'에 저장되었습니다. (총 {len(df_signals)}개)")
+        lines.append("오늘 BB(20,2)와 엔벨로프 하단을 동시에 이탈하거나 재진입한 종목이 0개입니다.")
 
-    send_email_report(df_signals, market=args.market, csv_path=args.output)
+    report = "\n".join(lines)
+    with open(f"{cfg.output_dir}/daily_report_summary.txt", "w", encoding="utf-8") as f:
+        f.write(report)
+    print(report)
 
 
 if __name__ == "__main__":
