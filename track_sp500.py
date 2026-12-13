@@ -4,24 +4,31 @@ import requests
 import pandas as pd
 import yfinance as yf
 
-# 엔벨로프 편차율(10% / 15%) 산출용 고변동성 섹터 (이격도 기준선은 추천 필터 제외·참고용)
-HIGH_VOL_SECTORS = {
+MA_WINDOW = 20
+BB_STD = 2.0
+
+# 섹터별 고변동성 기준
+SP500_HIGH_VOL_SECTORS = {
+    "Information Technology",
+    "Communication Services",
+    "Consumer Discretionary",
+}
+MIDSMALL_HIGH_VOL_SECTORS = {
     "Information Technology",
     "Communication Services",
     "Consumer Discretionary",
     "Health Care",
 }
 
-SP500_TOP10 = [
-    "NRG", "TSLA", "DLTR", "VRT", "MRNA",
-    "FANG", "EL", "OXY", "INCY", "UBER",
-]
+# 추천 엔벨로프 편차율 (이격도 환산: 10%→90, 12%→88, 15%→85)
+SP500_ENV_NORMAL = 0.10
+SP500_ENV_HIGH_VOL = 0.15
+MIDSMALL_ENV_NORMAL = 0.12
+MIDSMALL_ENV_HIGH_VOL = 0.15
 
-MIDSMALL_TOP10 = [
-    "ADMA", "RGLD", "GME", "CG", "THC",
-    "ARLO", "MP", "AESI", "CALX", "RRC",
-]
-
+# 15년 백테스트 검증 핵심 TOP 10
+SP500_TOP10 = ["NRG", "TSLA", "DLTR", "VRT", "MRNA", "FANG", "EL", "OXY", "INCY", "UBER"]
+MIDSMALL_TOP10 = ["ADMA", "RGLD", "GME", "CG", "THC", "ARLO", "MP", "AESI", "CALX", "RRC"]
 SP500_TOP10_SET = set(SP500_TOP10)
 MIDSMALL_TOP10_SET = set(MIDSMALL_TOP10)
 
@@ -65,44 +72,34 @@ def get_combined_universe() -> pd.DataFrame:
     return full_df
 
 
+def get_env_dev(universe: str, sector: str) -> float:
+    if universe == "S&P 500":
+        return SP500_ENV_HIGH_VOL if sector in SP500_HIGH_VOL_SECTORS else SP500_ENV_NORMAL
+    return MIDSMALL_ENV_HIGH_VOL if sector in MIDSMALL_HIGH_VOL_SECTORS else MIDSMALL_ENV_NORMAL
+
+
 def analyze_stock(row, t_df: pd.DataFrame, latest_date: str) -> dict | None:
     if len(t_df) < 35:
         return None
 
     close = t_df["Close"]
     ma5 = close.rolling(window=5).mean()
-    ma20 = close.rolling(window=20).mean()
-    disp20 = (close / ma20) * 100.0
+    ma20 = close.rolling(window=MA_WINDOW).mean()
+    std20 = close.rolling(window=MA_WINDOW).std(ddof=0)
+    bb_lower = ma20 - BB_STD * std20
 
-    # 볼린저밴드 (20, 2.0) 보조 확인
-    bb_sd = close.rolling(window=20).std(ddof=0)
-    bb_lower = ma20 - 2.0 * bb_sd
+    env_dev = get_env_dev(row.Universe, row.Sector)
+    env_lower = ma20 * (1.0 - env_dev)
+    disp20 = (close / ma20) * 100.0
+    threshold = round((1.0 - env_dev) * 100.0, 1)
 
     ema12 = close.ewm(span=12, adjust=False).mean()
     ema26 = close.ewm(span=26, adjust=False).mean()
     macd_line = ema12 - ema26
-    signal_line = macd_line.ewm(span=9, adjust=False).mean()
-    hist = macd_line - signal_line
+    hist = macd_line - macd_line.ewm(span=9, adjust=False).mean()
 
-    if pd.isna(disp20.iloc[-2]) or pd.isna(ma5.iloc[-1]) or pd.isna(ma20.iloc[-2]) or pd.isna(bb_lower.iloc[-1]):
+    if pd.isna(bb_lower.iloc[-2]) or pd.isna(env_lower.iloc[-2]) or pd.isna(ma5.iloc[-1]):
         return None
-
-    ticker = row.Ticker
-    sector = row.Sector
-    universe = row.Universe
-
-    # 추천 비율: S&P 500 일반 10%(이격도 90) / 고변동성 15%(이격도 85), 중소형 15%(이격도 85)
-    if universe == "S&P 500":
-        sp_high_vol = {"Information Technology", "Communication Services", "Consumer Discretionary"}
-        ref_threshold = 85.0 if sector in sp_high_vol else 90.0
-    else:
-        ref_threshold = 85.0 if sector in HIGH_VOL_SECTORS else 90.0
-
-    env_dev = 1.0 - (ref_threshold / 100.0)
-    lower_band = ma20 * env_dev
-    prev_lower = float(lower_band.iloc[-2])
-    curr_lower = float(lower_band.iloc[-1])
-    curr_bb_lower = float(bb_lower.iloc[-1])
 
     o = float(t_df["Open"].iloc[-1])
     h = float(t_df["High"].iloc[-1])
@@ -111,26 +108,24 @@ def analyze_stock(row, t_df: pd.DataFrame, latest_date: str) -> dict | None:
     prev_l = float(t_df["Low"].iloc[-2])
     prev_c = float(close.iloc[-2])
 
-    # 1단계: 엔벨로프 하단선 터치/이탈 및 재진입
-    touched_prev = prev_l <= prev_lower
-    touched_or_below = touched_prev or (l <= curr_lower) or (c <= curr_lower)
-    env_reentry = touched_prev and (c > curr_lower)
-    bb_below = (l <= curr_bb_lower) or (c <= curr_bb_lower)
+    curr_bb_l, prev_bb_l = float(bb_lower.iloc[-1]), float(bb_lower.iloc[-2])
+    curr_env_l, prev_env_l = float(env_lower.iloc[-1]), float(env_lower.iloc[-2])
 
-    # 2단계: MACD 음수 히스토그램 축소
+    # 조건 ①: BB(20,2) + 엔벨로프(20, 10~15%) 동시 이탈 후 재진입
+    both_touched_prev = (prev_l <= prev_bb_l) and (prev_l <= prev_env_l)
+    both_break_now = (c < curr_bb_l) and (c < curr_env_l)
+    env_reentry = both_touched_prev and (c > curr_env_l) and (c >= curr_bb_l)
+
+    # 조건 ②: MACD 음수 히스토그램 축소
     hist_curr = float(hist.iloc[-1])
     hist_prev = float(hist.iloc[-2])
     macd_shrinking = (hist_curr < 0) and (hist_curr > hist_prev)
 
-    # 3단계: 하락 멈춤 캔들
+    # 조건 ③: 하락 멈춤 캔들
     candle_range = h - l
     lower_wick = min(o, c) - l
     body = abs(c - o)
-    is_long_lower_wick = (
-        candle_range > 0
-        and (lower_wick / candle_range) >= 0.35
-        and lower_wick >= body
-    )
+    is_long_lower_wick = candle_range > 0 and (lower_wick / candle_range) >= 0.35 and lower_wick >= body
     is_bullish_hold = (c > o) and (l >= prev_l * 0.995)
     candle_ok = is_long_lower_wick or is_bullish_hold
 
@@ -146,48 +141,41 @@ def analyze_stock(row, t_df: pd.DataFrame, latest_date: str) -> dict | None:
     tp1 = round(max(ma20_val, c * 1.02), 2)
     change_pct = round(((c - prev_c) / prev_c) * 100, 2)
     disp_curr = round(float(disp20.iloc[-1]), 2)
-    gap_vs_lower = round(((c - curr_lower) / curr_lower) * 100, 2)
+    gap_vs_lower = round(((c - curr_env_l) / curr_env_l) * 100, 2)
 
-    is_sp_top10 = ticker in SP500_TOP10_SET
-    is_sm_top10 = ticker in MIDSMALL_TOP10_SET
+    is_sp_top10 = row.Ticker in SP500_TOP10_SET
+    is_sm_top10 = row.Ticker in MIDSMALL_TOP10_SET
     is_core = is_sp_top10 or is_sm_top10
-
-    if is_sp_top10:
-        priority_label = "★S&P핵심TOP10"
-    elif is_sm_top10:
-        priority_label = "★중소형TOP10"
-    else:
-        priority_label = "일반"
+    priority_label = "★S&P핵심TOP10" if is_sp_top10 else ("★중소형TOP10" if is_sm_top10 else "일반")
 
     if all_ok:
-        status = "매수 후보 (하단선 재진입+MACD+캔들)"
-        rank_score = 0
+        status = "매수 후보 (BB+엔벨 재진입+MACD+캔들)"
+        priority_rank = 0
     elif env_reentry and macd_shrinking:
-        status = "대기 (하단선 재진입+MACD · 캔들 대기)"
-        rank_score = 1
+        status = "대기 (BB+엔벨 재진입+MACD · 캔들 대기)"
+        priority_rank = 1
     elif env_reentry:
-        status = "대기 (하단선 재진입 · MACD/캔들 대기)"
-        rank_score = 2
-    elif touched_or_below:
-        status = "관찰 (하단선 터치/이탈 · 재진입 대기)"
-        rank_score = 3
+        status = "대기 (BB+엔벨 재진입 · MACD/캔들 대기)"
+        priority_rank = 2
+    elif both_break_now or both_touched_prev:
+        status = "관찰 (BB+엔벨 동시 이탈 · 재진입 대기)"
+        priority_rank = 3
     else:
-        status = "밴드 내 추세 (하단선 미도달)"
-        rank_score = 4
+        status = "밴드 내 추세 (미이탈)"
+        priority_rank = 4
 
     return {
         "Date": latest_date,
-        "Universe": universe,
-        "Ticker": ticker,
+        "Universe": row.Universe,
+        "Ticker": row.Ticker,
         "Name": row.Name,
-        "Sector": sector,
+        "Sector": row.Sector,
         "Priority": priority_label,
         "Is_Core": is_core,
+        "Priority_Rank": priority_rank,
         "All_OK": all_ok,
-        "Touched_Or_Below": touched_or_below,
-        "Rank_Score": rank_score,
+        "Both_Break_Now": both_break_now,
         "Env_Reentry": env_reentry,
-        "BB_Below": bb_below,
         "MACD_Shrinking": macd_shrinking,
         "Candle_OK": candle_ok,
         "Status": status,
@@ -197,12 +185,14 @@ def analyze_stock(row, t_df: pd.DataFrame, latest_date: str) -> dict | None:
         "전량손절(총시드-10%)": stop_loss,
         "1차익절(20일선/+2%↑)": tp1,
         "5일선(잔여추세)": round(ma5_val, 2),
-        "BB_Lower": round(curr_bb_lower, 2),
-        "Env_Lower": round(curr_lower, 2),
+        "BB_Lower": round(curr_bb_l, 2),
+        "Env_Lower": round(curr_env_l, 2),
+        "Env_Pct(%)": int(env_dev * 100),
         "Gap_vs_Lower(%)": gap_vs_lower,
         "Change(%)": change_pct,
-        "Disp20_Ref": disp_curr,
-        "Disp20_Ref_Limit": ref_threshold,
+        "Disp20": disp_curr,
+        "Disp20_Limit": threshold,
+        "Disp_Gap": round(disp_curr - threshold, 2),
         "MACD_Hist": round(hist_curr, 4),
     }
 
@@ -213,7 +203,8 @@ def main():
     total_stocks = len(universe_df)
 
     confirmed_all = []
-    band_touch_records = []
+    breakout_watch = []
+    core_records = {}
     latest_date = pd.Timestamp.utcnow().strftime("%Y-%m-%d")
 
     for start in range(0, total_stocks, CHUNK_SIZE):
@@ -224,12 +215,8 @@ def main():
 
         try:
             data = yf.download(
-                tickers,
-                period="90d",
-                interval="1d",
-                auto_adjust=True,
-                progress=False,
-                threads=True,
+                tickers, period="90d", interval="1d",
+                auto_adjust=True, progress=False, threads=True,
             )
         except Exception as e:
             print(f"청크 다운로드 오류 건너뜀: {e}")
@@ -264,70 +251,70 @@ def main():
 
             if rec["All_OK"]:
                 confirmed_all.append(rec)
-            # 실제 하단선 터치·이탈·재진입 이력이 있는 종목만 후보 풀에 포함
-            if rec["Touched_Or_Below"]:
-                band_touch_records.append(rec)
+            elif rec["Priority_Rank"] <= 3:
+                breakout_watch.append(rec)
+            if rec["Is_Core"]:
+                core_records[ticker] = rec
 
     csv_cols = [
         "Date", "Universe", "Ticker", "Name", "Sector", "Priority", "Status",
-        "Env_Reentry", "BB_Below", "MACD_Shrinking", "Candle_OK",
+        "Env_Reentry", "Both_Break_Now", "MACD_Shrinking", "Candle_OK",
         "Close(1차_50%)", "2차매수(-5%_25%)", "3차매수(-10%_25%)",
         "전량손절(총시드-10%)", "1차익절(20일선/+2%↑)", "5일선(잔여추세)",
-        "BB_Lower", "Env_Lower", "Gap_vs_Lower(%)", "Change(%)",
-        "Disp20_Ref", "Disp20_Ref_Limit", "MACD_Hist",
+        "BB_Lower", "Env_Lower", "Env_Pct(%)", "Change(%)",
+        "Disp20", "Disp20_Limit", "MACD_Hist",
     ]
 
     lines = [
         f"=== [S&P 500 + 중소형 상위 500] {latest_date} 오늘의 추천 리포트 ===",
-        f"대상: S&P 500 (500개) + 미국 중소형주 상위 500위 = 총 {total_stocks}개 기업 전수 스캔",
-        "조건: 엔벨로프(20, 10%/15%) 하단선 재진입 → MACD 음수 축소 + 하락 멈춤 캔들 (BB 20,2 병기)",
-        "비중/손절: 비대칭 3분할(50:25:25) / 총 시드 -10% 손절 / 20일선(+2%↑) 절반익절 + 5일선 홀딩",
+        f"대상: 총 {total_stocks}개 기업 전수 스캔",
+        "지표: BB(20, 2.0) + 엔벨로프(S&P 10%/15%, 중소형 12%/15%) 동시 이탈 후 재진입 + MACD 음수 축소 + 멈춤 캔들",
+        "비중/손절: 50:25:25 분할 / 총 시드 -10% 손절 / 20일선(+2%↑) 절반익절 + 5일선 추세 대응",
         "",
     ]
 
     if confirmed_all:
         confirmed_sorted = sorted(
             confirmed_all,
-            key=lambda x: (not x["Is_Core"], x["Gap_vs_Lower(%)"], x["Universe"] != "S&P 500"),
+            key=lambda x: (not x["Is_Core"], x["Disp_Gap"], x["Universe"] != "S&P 500"),
         )
         final_picks = confirmed_sorted[:TARGET_COUNT]
         out_df = pd.DataFrame(final_picks)[csv_cols]
-
-        lines.append(
-            f"[통합 스캔 결과: 총 {len(confirmed_all)}개 조건 충족 → 최우선 {len(final_picks)}종목 선별]"
-        )
+        lines.append(f"[정식 매수 후보: 총 {len(confirmed_all)}개 중 최우선 {len(final_picks)}종목]")
         lines.append("")
         for idx, item in enumerate(final_picks, 1):
             lines.append(
                 f"{idx}. {item['Ticker']} ({item['Name']}) | [{item['Universe']}] · [{item['Priority']}]\n"
-                f"   · 종가/1차(50%): ${item['Close(1차_50%)']} | 2차(-5%, 25%): ${item['2차매수(-5%_25%)']} | 3차(-10%, 25%): ${item['3차매수(-10%_25%)']}\n"
-                f"   · 전량손절(총시드-10%): ${item['전량손절(총시드-10%)']} | 1차익절(20일선/+2%↑): ${item['1차익절(20일선/+2%↑)']} | 5일선: ${item['5일선(잔여추세)']}\n"
-                f"   · Env하단: ${item['Env_Lower']} ({item['Gap_vs_Lower(%)']:+.2f}%) | BB하단: ${item['BB_Lower']} | [참고] 20일 이격도: {item['Disp20_Ref']}%"
+                f"   · 1차(50%): ${item['Close(1차_50%)']} | 2차(-5%): ${item['2차매수(-5%_25%)']} | 3차(-10%): ${item['3차매수(-10%_25%)']}\n"
+                f"   · 손절(-10%): ${item['전량손절(총시드-10%)']} | 1차익절: ${item['1차익절(20일선/+2%↑)']} | 5일선: ${item['5일선(잔여추세)']}\n"
+                f"   · BB하단: ${item['BB_Lower']} | 엔벨({item['Env_Pct(%)']}%)하단: ${item['Env_Lower']} | 참고 이격도: {item['Disp20']}"
             )
-    elif band_touch_records:
-        fallback_list = sorted(
-            band_touch_records,
-            key=lambda x: (x["Rank_Score"], x["Gap_vs_Lower(%)"], not x["Is_Core"]),
-        )[:TARGET_COUNT]
-        out_df = pd.DataFrame(fallback_list)[csv_cols]
-
-        lines.append("[통합 스캔 결과: 3단계 전 조건 충족 종목 0개 → 실제 하단선 터치/이탈·재진입 관찰 후보]")
+    elif breakout_watch:
+        watch_sorted = sorted(breakout_watch, key=lambda x: (x["Priority_Rank"], x["Gap_vs_Lower(%)"]))[:10]
+        out_df = pd.DataFrame(watch_sorted)[csv_cols]
+        lines.append("[정식 매수 후보 0개 → BB+엔벨로프 동시 이탈/재진입 대기 관찰 TOP 10]")
         lines.append("")
-        for idx, item in enumerate(fallback_list, 1):
+        for idx, item in enumerate(watch_sorted, 1):
             lines.append(
-                f"{idx}. {item['Ticker']} ({item['Name']}) | [{item['Universe']}] · [{item['Priority']}] | {item['Status']}\n"
-                f"   · 현재가: ${item['Close(1차_50%)']} ({item['Change(%)']:+.2f}%) | Env하단: ${item['Env_Lower']} ({item['Gap_vs_Lower(%)']:+.2f}%) | BB하단: ${item['BB_Lower']} | [참고] 이격도: {item['Disp20_Ref']}%"
+                f"{idx}. {item['Ticker']} ({item['Name']}) | [{item['Universe']}] | {item['Status']}\n"
+                f"   · 현재가: ${item['Close(1차_50%)']} ({item['Change(%)']}%) | BB하단: ${item['BB_Lower']} | 엔벨({item['Env_Pct(%)']}%): ${item['Env_Lower']} | 이격도: {item['Disp20']}"
             )
     else:
-        out_df = pd.DataFrame(columns=csv_cols)
-        lines.append("[통합 스캔 결과: 엔벨로프 하단선 이탈·재진입 종목이 0개입니다 (전 종목 관망)]")
+        core_list = sorted(core_records.values(), key=lambda x: x["Disp_Gap"])
+        out_df = pd.DataFrame(core_list)[csv_cols] if core_list else pd.DataFrame(columns=csv_cols)
+        lines.append("[정식 매수 후보 및 BB+엔벨로프 동시 이탈 종목 0개 — 전 종목 관망]")
+        lines.append("→ 참고: 핵심 TOP 20 현황 (과매도 근접 순)")
+        lines.append("")
+        for idx, item in enumerate(core_list, 1):
+            lines.append(
+                f"{idx}. {item['Ticker']} ({item['Name']}) | [{item['Universe']}] | {item['Status']}\n"
+                f"   · 현재가: ${item['Close(1차_50%)']} ({item['Change(%)']}%) | 참고 이격도: {item['Disp20']} (기준 {item['Disp20_Limit']}) | MACD: {item['MACD_Hist']}"
+            )
 
     out_df.to_csv(f"{OUTPUT_DIR}/latest_candidates.csv", index=False, encoding="utf-8-sig")
-
     summary_text = "\n".join(lines)
     with open(f"{OUTPUT_DIR}/daily_report_summary.txt", "w", encoding="utf-8") as f:
         f.write(summary_text)
-
     print(summary_text)
 
 
