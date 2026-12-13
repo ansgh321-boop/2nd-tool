@@ -1,10 +1,10 @@
-import os
-import sys
-import smtplib
 import datetime
-from zoneinfo import ZoneInfo
-from email.mime.text import MIMEText
+import os
+import smtplib
 from email.mime.multipart import MIMEMultipart
+from email.mime.text import MIMEText
+from zoneinfo import ZoneInfo
+
 import pandas as pd
 import yfinance as yf
 
@@ -24,14 +24,17 @@ def should_run_now():
 
 
 def load_candidates(csv_path):
-    """latest_candidates.csv에서 전일 추천 종목 로드 (최우선 후보 우선 정렬)"""
+    """latest_candidates.csv에서 전일 추천 종목 로드 (정밀VCP 최우선 정렬)"""
     if not os.path.exists(csv_path):
-        raise FileNotFoundError(f"추천 종목 파일을 찾을 수 없습니다: {csv_path}")
+        return []
 
     try:
         df = pd.read_csv(csv_path, encoding="utf-8-sig")
     except UnicodeDecodeError:
         df = pd.read_csv(csv_path, encoding="cp949")
+
+    if df.empty:
+        return []
 
     ticker_col = next(
         (c for c in df.columns if c.strip().lower() in ["ticker", "symbol", "티커", "종목코드"]),
@@ -48,10 +51,15 @@ def load_candidates(csv_path):
         if not ticker or ticker == "NAN":
             continue
         status = str(row[status_col]).strip() if status_col else "후보"
-        is_priority = ("최우선" in status) or ("VCP" in status.upper())
-        candidates.append({"ticker": ticker, "status": status, "is_priority": is_priority})
+        is_strict = ("정밀VCP" in status) or ("★" in status)
+        is_priority = is_strict or ("최우선" in status) or ("VCP" in status.upper())
+        candidates.append({
+            "ticker": ticker,
+            "status": status,
+            "rank": 0 if is_strict else (1 if is_priority else 2),
+        })
 
-    candidates.sort(key=lambda x: not x["is_priority"])
+    candidates.sort(key=lambda x: x["rank"])
     return candidates[:10]
 
 
@@ -82,7 +90,7 @@ def get_market_signal():
     """SPY·QQQ 기반 시장 신호등(10·20 EMA + 25일 분배일) 및 최근 거래일 확인"""
     info = {}
     spy_hist = None
-    latest_trade_date = None
+    latest_trade_date = datetime.datetime.now(ET_TZ).date()
 
     for sym in ["SPY", "QQQ"]:
         hist = yf.Ticker(sym).history(period="6mo", interval="1d")
@@ -140,7 +148,7 @@ def get_market_signal():
 
 
 def analyze_stock(ticker, status, spy_hist):
-    """개별 종목 장 마감 결과, ADR(20일), RS 라인 신고가, 실패 원인 진단"""
+    """개별 종목 장 마감 결과 + 2026 실증 VCP 정밀 진단 (계단식 저점 이탈 · 박스 압축 · T-1 발사대기)"""
     hist = yf.Ticker(ticker).history(period="6mo", interval="1d")
     if hist.empty or len(hist) < 55:
         return None
@@ -164,6 +172,27 @@ def analyze_stock(ticker, status, spy_hist):
     adr20 = float(((hist["High"] / hist["Low"]) - 1.0).tail(20).mean() * 100.0)
     rec_stop_pct = min(8.0, max(3.5, round(adr20 * 1.2, 1)))
 
+    # 마감 완료봉 기준 T-1 정밀 VCP 지표 (내일 본장 감시용)
+    box_high_10d = float(hist["High"].tail(10).max())
+    box_low_10d = float(hist["Low"].tail(10).min())
+    low_prev20d = float(hist["Low"].iloc[-30:-10].min())
+    box_10d_pct = ((box_high_10d - box_low_10d) / close_p) * 100.0 if close_p > 0 else 99.0
+    no_cascading_low = box_low_10d >= low_prev20d
+
+    vol_5d_now = float(hist["Volume"].tail(5).mean())
+    vol_50d_now = float(hist["Volume"].tail(50).mean())
+    vol_5d_ratio = (vol_5d_now / vol_50d_now * 100.0) if vol_50d_now > 0 else 100.0
+    t1_ready = (close_p >= ma50) and no_cascading_low and (box_10d_pct <= 8.5) and (vol_5d_ratio < 75.0)
+
+    if not no_cascading_low:
+        vcp_quality = f"❌저점이탈 ({box_10d_pct:.1f}%)"
+    elif t1_ready:
+        vcp_quality = f"🔥발사대기 ({box_10d_pct:.1f}%·거래{vol_5d_ratio:.0f}%)"
+    elif box_10d_pct <= 10.0 and vol_5d_ratio < 85.0:
+        vcp_quality = f"🟡수축중 ({box_10d_pct:.1f}%·거래{vol_5d_ratio:.0f}%)"
+    else:
+        vcp_quality = f"보통 ({box_10d_pct:.1f}%·거래{vol_5d_ratio:.0f}%)"
+
     # RS 라인(vs SPY) 60거래일 신고가 여부
     rs_badge = "-"
     if spy_hist is not None and not spy_hist.empty:
@@ -184,26 +213,31 @@ def analyze_stock(ticker, status, spy_hist):
     issues = []
     if close_p < ma50:
         issues.append("50일선 종가 이탈")
-    if close_p < vcp_low:
+    if not no_cascading_low:
+        issues.append("계단식 저점 이탈(실패율↑)")
+    elif close_p < vcp_low:
         issues.append("VCP 직전 저점 이탈")
     if high_p >= pivot and close_p < pivot and upper_wick >= 0.4:
         issues.append("피벗 돌파 후 윗꼬리 매물 출회")
     if close_p >= pivot and vol_pct < 140:
         issues.append(f"돌파했으나 거래량 미달({vol_pct:.0f}% < 140%)")
-    if close_p < pivot and vol_pct < 100:
+    if close_p < pivot and vol_pct < 100 and not t1_ready:
         issues.append("기관 수급(거래량) 부재")
     if chg_pct <= -2.0 and vol_pct >= 120:
         issues.append("대량 거래량 동반 하락(투매)")
 
-    if close_p >= pivot and vol_pct >= 140 and close_p >= ma50:
+    if close_p >= pivot and vol_pct >= 140 and close_p >= ma50 and no_cascading_low:
         verdict = "✅ 돌파 성공 (추세 유지)"
         issue_text = "특이 문제 없음 (정상 돌파)"
-    elif close_p < ma50 or close_p < vcp_low:
-        verdict = "❌ 7시 제외 (추세/패턴 훼손)"
+    elif close_p < ma50 or close_p < vcp_low or (not no_cascading_low):
+        verdict = "❌ 7시 제외 (추세/저점 훼손)"
         issue_text = ", ".join(issues)
     elif high_p >= pivot and close_p < pivot and upper_wick >= 0.4:
         verdict = "⚠️ 7시 주의 (가짜 돌파·윗꼬리)"
         issue_text = ", ".join(issues)
+    elif t1_ready and close_p >= pivot * 0.97:
+        verdict = "🔥 T-1 발사대기 (내일 15m ORH 감시)"
+        issue_text = "박스 8.5%↓ + 거래량 75%↓ 초압축"
     elif close_p >= pivot * 0.985:
         verdict = "🟡 스쿼트·유지 (재돌파 관찰)"
         issue_text = ", ".join(issues) if issues else "피벗 부근 횡보(수축 지속)"
@@ -220,6 +254,8 @@ def analyze_stock(ticker, status, spy_hist):
         "vol_pct": vol_pct,
         "adr20": adr20,
         "rec_stop_pct": rec_stop_pct,
+        "vcp_quality": vcp_quality,
+        "t1_ready": t1_ready,
         "rs_badge": rs_badge,
         "issues": issue_text,
         "verdict": verdict,
@@ -237,32 +273,38 @@ def build_html_report(results, market, trade_date):
 
     lessons = [f"<b>[시장 신호등]</b> {market['light']} — {market['sizing_guide']}"]
 
-    low_vol_cnt = sum(1 for r in results if r["vol_pct"] < 140)
-    wick_cnt = sum(1 for r in results if any("윗꼬리" in i for i in r["raw_issues"]))
-    broken_list = [r["ticker"] for r in results if "❌" in r["verdict"]]
-    squat_list = [r["ticker"] for r in results if "🟡" in r["verdict"]]
-    success_list = [r["ticker"] for r in results if "✅" in r["verdict"]]
-    rs_high_list = [r["ticker"] for r in results if "🔥" in r["rs_badge"]]
+    if not results:
+        lessons.append("전일 정밀 VCP 후보가 0개였습니다. 시장 신호등이 개선될 때까지 현금 비중을 유지하며 관망하세요.")
+    else:
+        low_vol_cnt = sum(1 for r in results if r["vol_pct"] < 140)
+        wick_cnt = sum(1 for r in results if any("윗꼬리" in i for i in r["raw_issues"]))
+        broken_list = [r["ticker"] for r in results if "❌" in r["verdict"]]
+        t1_list = [r["ticker"] for r in results if "🔥 T-1" in r["verdict"]]
+        squat_list = [r["ticker"] for r in results if "🟡" in r["verdict"]]
+        success_list = [r["ticker"] for r in results if "✅" in r["verdict"]]
+        rs_high_list = [r["ticker"] for r in results if "🔥" in r["rs_badge"]]
 
-    if low_vol_cnt >= len(results) * 0.7:
-        lessons.append(f"전체 {len(results)}개 중 {low_vol_cnt}개 종목이 50일 평균 대비 +40% 거래량 미달 → 거래량 없는 초반 반등 추격 금지.")
-    if wick_cnt > 0:
-        lessons.append(f"{wick_cnt}개 종목에서 피벗 돌파 후 윗꼬리 매물 출회 → 개장 후 15분 오프닝 레인지(ORH) 돌파 안착 확인 필수.")
-    if rs_high_list:
-        lessons.append(f"RS 라인(vs SPY) 60일 신고가 주도주: {', '.join(rs_high_list)}")
-    if squat_list:
-        lessons.append(f"7시 교차검증 유지(스쿼트·재돌파 후보): {', '.join(squat_list)}")
-    if broken_list:
-        lessons.append(f"7시 교차검증 제외 권고(추세 훼손): {', '.join(broken_list)}")
-    if success_list:
-        lessons.append(f"정상 돌파 완료 종목: {', '.join(success_list)}")
+        if low_vol_cnt >= len(results) * 0.7:
+            lessons.append(f"전체 {len(results)}개 중 {low_vol_cnt}개 종목이 50일 평균 대비 +40% 거래량 미달 → 거래량 없는 초반 반등 추격 금지.")
+        if wick_cnt > 0:
+            lessons.append(f"{wick_cnt}개 종목에서 피벗 돌파 후 윗꼬리 매물 출회 → 개장 후 15분 오프닝 레인지(ORH) 안착 확인 필수.")
+        if t1_list:
+            lessons.append(f"<b>🔥 내일 T-1 발사대기(박스 8.5%↓·거래량 75%↓):</b> {', '.join(t1_list)}")
+        if rs_high_list:
+            lessons.append(f"RS 라인(vs SPY) 60일 신고가 주도주: {', '.join(rs_high_list)}")
+        if squat_list:
+            lessons.append(f"7시 교차검증 유지(스쿼트·재돌파 후보): {', '.join(squat_list)}")
+        if broken_list:
+            lessons.append(f"7시 교차검증 제외 권고(추세·계단식 저점 훼손): {', '.join(broken_list)}")
+        if success_list:
+            lessons.append(f"정상 돌파 완료 종목: {', '.join(success_list)}")
 
     lessons_html = "".join(f"<li style='margin-bottom:6px;'>{l}</li>" for l in lessons)
 
     rows_html = ""
     for r in results:
         bg = "#ffffff"
-        if "✅" in r["verdict"]:
+        if "✅" in r["verdict"] or "🔥 T-1" in r["verdict"]:
             bg = "#e6f4ea"
         elif "🟡" in r["verdict"]:
             bg = "#fef7e0"
@@ -275,6 +317,7 @@ def build_html_report(results, market, trade_date):
           <td style="padding:8px; border:1px solid #ddd;">${r['close']:.2f} ({r['chg_pct']:+.2f}%)</td>
           <td style="padding:8px; border:1px solid #ddd;">${r['pivot']:.2f}</td>
           <td style="padding:8px; border:1px solid #ddd;">{r['vol_pct']:.0f}%</td>
+          <td style="padding:8px; border:1px solid #ddd;">{r['vcp_quality']}</td>
           <td style="padding:8px; border:1px solid #ddd;">{r['adr20']:.1f}% (-{r['rec_stop_pct']:.1f}%)</td>
           <td style="padding:8px; border:1px solid #ddd; text-align:center;">{r['rs_badge']}</td>
           <td style="padding:8px; border:1px solid #ddd;">{r['issues']}</td>
@@ -282,11 +325,14 @@ def build_html_report(results, market, trade_date):
         </tr>
         """
 
+    if not rows_html:
+        rows_html = '<tr><td colspan="9" style="padding:14px; text-align:center; color:#5f6368; border:1px solid #ddd;">전일 조건 충족 후보가 없습니다 (현금 방어 유지).</td></tr>'
+
     return f"""
     <html>
     <body style="font-family: Arial, sans-serif; color:#202124; line-height:1.5;">
       <h2 style="color:#1a73e8; border-bottom:2px solid #1a73e8; padding-bottom:6px;">
-        📊 미너비니 장 마감 복기 v2 · 시장 신호등 ({trade_date} 마감)
+        📊 미너비니 장 마감 복기 v3 · 정밀 VCP &amp; 시장 신호등 ({trade_date} 마감)
       </h2>
       <p style="font-size:13px; color:#5f6368;">생성 시각: {now_kst}</p>
 
@@ -310,8 +356,9 @@ def build_html_report(results, market, trade_date):
             <th style="padding:8px; border:1px solid #ddd;">티커</th>
             <th style="padding:8px; border:1px solid #ddd;">종가 (등락)</th>
             <th style="padding:8px; border:1px solid #ddd;">피벗(15일)</th>
-            <th style="padding:8px; border:1px solid #ddd;">거래량(50일대비)</th>
-            <th style="padding:8px; border:1px solid #ddd;">ADR(권장손절)</th>
+            <th style="padding:8px; border:1px solid #ddd;">당일거래량</th>
+            <th style="padding:8px; border:1px solid #ddd;">T-1 VCP품질</th>
+            <th style="padding:8px; border:1px solid #ddd;">ADR(손절)</th>
             <th style="padding:8px; border:1px solid #ddd;">RS라인</th>
             <th style="padding:8px; border:1px solid #ddd;">문제점 진단</th>
             <th style="padding:8px; border:1px solid #ddd;">7시 대응 판정</th>
@@ -338,7 +385,7 @@ def send_email(subject, html_body):
     with smtplib.SMTP_SSL("smtp.gmail.com", 465) as server:
         server.login(sender, password)
         server.sendmail(sender, [recipient], msg.as_string())
-    print("복기 브리핑 v2 메일 발송 완료:", subject)
+    print("복기 브리핑 v3 메일 발송 완료:", subject)
 
 
 def main():
@@ -360,13 +407,9 @@ def main():
         if res:
             results.append(res)
 
-    if not results:
-        print("분석 가능한 종목 데이터가 없습니다.")
-        sys.exit(0)
-
     today_kst = datetime.datetime.now(KST_TZ).strftime("%Y-%m-%d")
     light_icon = market["light"].split()[0]
-    subject = f"[미너비니 장마감 복기 {light_icon}] {today_kst} 시장 신호등 및 전일 종목 브리핑"
+    subject = f"[미너비니 장마감 복기 {light_icon}] {today_kst} 시장 신호등 및 정밀 VCP 브리핑"
     html = build_html_report(results, market, trade_date)
     send_email(subject, html)
 
