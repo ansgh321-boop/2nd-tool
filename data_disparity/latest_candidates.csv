@@ -1,6 +1,2 @@
-﻿Date,Universe,Ticker,Name,Sector,Priority,Status,Env_Reentry,MACD_Shrinking,Candle_OK,Close(1차_50%),2차매수(-5%_25%),3차매수(-10%_25%),전량손절(총시드-10%),1차익절(20일선/+2%↑),5일선(잔여추세),Env_Lower,Gap_vs_Lower(%),Change(%),Disp20_Ref,Disp20_Ref_Limit,MACD_Hist
-2026-12-09,러셀/중소형 TOP500,RH,RH,Consumer Discretionary,일반,관찰 (MACD 음수 축소 · 하단선 대기),False,True,True,89.89,85.4,80.9,77.72,109.22,93.16,16.38,448.67,0.72,82.3,85.0,-1.8974
-2026-12-09,러셀/중소형 TOP500,M,Macy's,Consumer Discretionary,일반,관찰 (MACD 음수 축소 · 하단선 대기),False,True,True,19.66,18.68,17.69,17.0,22.95,19.91,3.44,471.1,0.77,85.66,85.0,-0.5358
-2026-12-09,S&P 500,WSM,"Williams-Sonoma, Inc.",Consumer Discretionary,일반,관찰 (MACD 음수 축소 · 하단선 대기),False,True,False,189.4,179.93,170.46,163.76,218.11,190.49,32.72,478.91,0.85,86.84,85.0,-2.8475
-2026-12-09,S&P 500,NVDA,Nvidia,Information Technology,일반,관찰 (MACD 음수 축소 · 하단선 대기),False,True,True,132.82,126.18,119.54,114.84,149.87,136.59,22.48,490.81,2.28,88.62,85.0,-0.0899
-2026-12-09,러셀/중소형 TOP500,FIVE,Five Below,Consumer Discretionary,일반,관찰 (MACD 음수 축소 · 하단선 대기),False,True,True,196.55,186.72,176.9,169.94,221.19,201.75,33.18,492.39,0.93,88.86,85.0,-3.1779
+﻿Date,Universe,Ticker,Name,Sector,Priority,Status,Env_Reentry,Both_Break_Now,MACD_Shrinking,Candle_OK,Close(1차_50%),2차매수(-5%_25%),3차매수(-10%_25%),전량손절(총시드-10%),1차익절(20일선/+2%↑),5일선(잔여추세),BB_Lower,Env_Lower,Env_Pct(%),Change(%),Disp20,Disp20_Limit,MACD_Hist
+2026-12-11,S&P 500,LUV,Southwest Airlines,Industrials,일반,매수 후보 (BB+엔벨 재진입+MACD+캔들),True,False,True,True,43.74,41.55,39.37,37.82,45.43,43.42,42.28,40.89,10,6.84,96.28,90.0,-0.5809
