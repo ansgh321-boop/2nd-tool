@@ -283,7 +283,10 @@ def scan_market(universe: pd.DataFrame, cfg: ScreenerConfig) -> pd.DataFrame:
     return pd.DataFrame(results).sort_values(["Rank", "Disp20_Ref"]).reset_index(drop=True)[cols]
 
 
-def send_email_report(us_df: pd.DataFrame, kr_df: pd.DataFrame):
+def send_email_report(
+    us_df: pd.DataFrame | None = None,
+    kr_df: pd.DataFrame | None = None,
+):
     email_addr = os.getenv("EMAIL_ADDRESS")
     email_pass = os.getenv("EMAIL_PASSWORD")
     to_addr = os.getenv("EMAIL_TO") or email_addr
@@ -293,7 +296,6 @@ def send_email_report(us_df: pd.DataFrame, kr_df: pd.DataFrame):
         return
 
     today = pd.Timestamp.now(tz="Asia/Seoul").strftime("%Y-%m-%d")
-    subject = f"[BB+엔벨로프 스크리너] {today} | 미국 {len(us_df)}건 · 코스피 {len(kr_df)}건"
 
     def format_section(title: str, df: pd.DataFrame) -> str:
         if df.empty:
@@ -308,10 +310,19 @@ def send_email_report(us_df: pd.DataFrame, kr_df: pd.DataFrame):
             )
         return "\n".join(lines) + "\n"
 
+    summary_parts = []
+    sections = []
+    if us_df is not None:
+        summary_parts.append(f"미국 {len(us_df)}건")
+        sections.append(format_section("미국 S&P 500", us_df))
+    if kr_df is not None:
+        summary_parts.append(f"코스피 {len(kr_df)}건")
+        sections.append(format_section("코스피 TOP 500 (거래대금 10억↑)", kr_df))
+
+    subject = f"[BB+엔벨로프 스크리너] {today} | {' · '.join(summary_parts)}"
     body = (
-        f"BB(20, 2.0) + 엔벨로프(미국 10%/15%, 코스피 15%/20%) 동시 이탈/재진입 스캔 결과입니다.\n\n"
-        f"{format_section('미국 S&P 500', us_df)}\n"
-        f"{format_section('코스피 TOP 500 (거래대금 10억↑)', kr_df)}"
+        "BB(20, 2.0) + 엔벨로프(미국 10%/15%, 코스피 15%/20%) 동시 이탈/재진입 스캔 결과입니다.\n\n"
+        + "\n".join(sections)
     )
 
     msg = MIMEMultipart()
@@ -327,24 +338,70 @@ def send_email_report(us_df: pd.DataFrame, kr_df: pd.DataFrame):
 
 
 def main():
-    # 기존 워크플로우에 추가 인자가 있어도 오류 없이 실행되도록 처리
-    parser = argparse.ArgumentParser()
+    # allow_abbrev=False로 --output이 --output-dir로 오인식되는 문제 차단
+    parser = argparse.ArgumentParser(allow_abbrev=False)
+    parser.add_argument("--market", default="ALL")
+    parser.add_argument("--output", default=None)
     parser.add_argument("--output-dir", default=DEFAULT_OUTPUT_DIR)
     args, _ = parser.parse_known_args()
 
-    cfg = ScreenerConfig(output_dir=args.output_dir)
-    os.makedirs(cfg.output_dir, exist_ok=True)
+    market = str(args.market).strip().upper()
+    out_arg = args.output
 
-    us_df = scan_market(get_sp500_universe(), cfg)
-    kr_df = scan_market(get_kospi_top500_universe(), cfg)
+    # 1) 워크플로우에서 --output ".../signals_US.csv" 처럼 CSV 파일 경로를 직접 넘긴 경우
+    if out_arg and out_arg.lower().endswith(".csv"):
+        out_path = os.path.abspath(out_arg)
+        out_dir = os.path.dirname(out_path)
+        os.makedirs(out_dir, exist_ok=True)
+        cfg = ScreenerConfig(output_dir=out_dir)
 
-    us_path = os.path.join(cfg.output_dir, "signals_US.csv")
-    kr_path = os.path.join(cfg.output_dir, "signals_KR.csv")
-    us_df.to_csv(us_path, index=False, encoding="utf-8-sig")
-    kr_df.to_csv(kr_path, index=False, encoding="utf-8-sig")
+        # --market 인자가 없으면 파일명(US / KR)에서 시장 자동 판별
+        if market == "ALL":
+            fname = os.path.basename(out_path).upper()
+            if "US" in fname or "SP500" in fname:
+                market = "US"
+            elif "KR" in fname or "KOSPI" in fname:
+                market = "KR"
 
-    print(f"저장 완료: {us_path} ({len(us_df)}건), {kr_path} ({len(kr_df)}건)")
-    send_email_report(us_df, kr_df)
+        if market in ("US", "SP500"):
+            us_df = scan_market(get_sp500_universe(), cfg)
+            us_df.to_csv(out_path, index=False, encoding="utf-8-sig")
+            print(f"저장 완료: {out_path} ({len(us_df)}건)")
+            send_email_report(us_df=us_df)
+        elif market in ("KR", "KOSPI"):
+            kr_df = scan_market(get_kospi_top500_universe(), cfg)
+            kr_df.to_csv(out_path, index=False, encoding="utf-8-sig")
+            print(f"저장 완료: {out_path} ({len(kr_df)}건)")
+            send_email_report(kr_df=kr_df)
+        else:
+            us_df = scan_market(get_sp500_universe(), cfg)
+            kr_df = scan_market(get_kospi_top500_universe(), cfg)
+            combined = pd.concat([us_df, kr_df], ignore_index=True)
+            combined.to_csv(out_path, index=False, encoding="utf-8-sig")
+            print(f"저장 완료: {out_path} (미국 {len(us_df)}건, 코스피 {len(kr_df)}건)")
+            send_email_report(us_df=us_df, kr_df=kr_df)
+        return
+
+    # 2) 폴더 경로(--output-dir 또는 기본 output/)로 실행한 경우
+    target_dir = out_arg if out_arg else args.output_dir
+    if target_dir.lower().endswith(".csv"):
+        target_dir = os.path.dirname(os.path.abspath(target_dir))
+    os.makedirs(target_dir, exist_ok=True)
+    cfg = ScreenerConfig(output_dir=target_dir)
+
+    us_df = scan_market(get_sp500_universe(), cfg) if market in ("ALL", "US", "SP500") else None
+    kr_df = scan_market(get_kospi_top500_universe(), cfg) if market in ("ALL", "KR", "KOSPI") else None
+
+    if us_df is not None:
+        us_path = os.path.join(cfg.output_dir, "signals_US.csv")
+        us_df.to_csv(us_path, index=False, encoding="utf-8-sig")
+        print(f"저장 완료: {us_path} ({len(us_df)}건)")
+    if kr_df is not None:
+        kr_path = os.path.join(cfg.output_dir, "signals_KR.csv")
+        kr_df.to_csv(kr_path, index=False, encoding="utf-8-sig")
+        print(f"저장 완료: {kr_path} ({len(kr_df)}건)")
+
+    send_email_report(us_df=us_df, kr_df=kr_df)
 
 
 if __name__ == "__main__":
