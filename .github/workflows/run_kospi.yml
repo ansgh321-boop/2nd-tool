@@ -1,3 +1,5 @@
+pip install pandas numpy yfinance finance-datareader requests lxml beautifulsoup4 html5lib
+
 name: 3. KOSPI 25D Disparity Strategy
 
 on:
