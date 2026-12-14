@@ -1,341 +1,452 @@
+import io
 import os
-import re
-from io import StringIO
-import requests
+import smtplib
+import time
+from datetime import datetime, timedelta, timezone
+from email.mime.application import MIMEApplication
+from email.mime.multipart import MIMEMultipart
+from email.mime.text import MIMEText
+
+import FinanceDataReader as fdr
+import numpy as np
 import pandas as pd
+import requests
 import yfinance as yf
 
-# 추천 기본값: BB(20, 2.0)과 중심선 통일 (기존 25일선 유지 원할 시 25로 변경)
-MA_WINDOW = 20
-BB_STD = 2.0
+# ==============================================================================
+# 1. 기본 설정
+# ==============================================================================
+KST = timezone(timedelta(hours=9))
+NOW_KST = datetime.now(KST)
+TODAY_STR = NOW_KST.strftime("%Y-%m-%d")
+TIME_STR = NOW_KST.strftime("%H:%M KST")
 
-# 추천 코스피 엔벨로프 편차율 (일반 15% / 고변동성 20%)
-ENV_NORMAL_PCT = 0.15
-ENV_HIGH_VOL_PCT = 0.20
+MIN_AMOUNT_EOK = 10.0          # 최소 거래대금 (10억 원)
+LARGE_AMOUNT_EOK = 100.0       # 대형/우량 유동성 기준 (100억 원)
+HIGH_VOL_STD_THRESHOLD = 3.0   # 최근 20일 일간 수익률 표준편차 3.0% 이상 = 고변동
 
-LOW_VALUE_EOK = 1.0
-HIGH_VALUE_EOK = 10.0
-TARGET_COUNT = 10
-CHUNK_SIZE = 50
-OUTPUT_DIR = "data_kospi"
+TIER2_TOP_N = 10               # 메일 본문 Tier 2 최대 노출 개수
+TIER3_TOP_N = 5                # 메일 본문 Tier 3 최대 노출 개수
+CHUNK_SIZE = 100               # yfinance 배치 다운로드 단위
 
-# 비대칭 3분할 (50 : 25 : 25) · 손절 · 보유기간
-WEIGHTS = (0.50, 0.25, 0.25)
-SPLIT_DROPS = (1.00, 0.95, 0.90)
-STOP_LOSS_PCT = 0.10
-MAX_HOLD_DAYS = 15
-
-HIGH_VOL_KEYWORDS = [
-    "반도체", "전기전자", "전자", "소프트웨어", "인터넷", "게임", "엔터", "미디어",
-    "의약품", "제약", "바이오", "헬스케어", "의료", "2차전지", "배터리", "화학",
-    "IT", "통신장비", "로봇", "방산", "우주", "항공", "신재생", "태양광",
-]
+EXCLUDE_KEYWORDS = ("스팩", "리츠", "인프라", "선박투자", "부동산투자", "ETN", "ETF")
 
 
-def get_kospi_all_universe() -> pd.DataFrame:
-    headers = {"User-Agent": "Mozilla/5.0"}
+# ==============================================================================
+# 2. 코스피 보통주 유니버스 수집 (다중 폴백)
+# ==============================================================================
+def fetch_kospi_universe() -> pd.DataFrame:
+    """코스피 보통주(코드 6자리, 끝자리 0) 종목 리스트 반환: [Code, Name]"""
+    df = pd.DataFrame()
+
+    # 1차 시도: FinanceDataReader KOSPI
     try:
-        kind_url = "https://kind.krx.co.kr/corpgeneral/corpList.do?method=download&searchType=13&marketType=stockMkt"
-        resp = requests.get(kind_url, headers=headers, timeout=15)
-        resp.raise_for_status()
-        resp.encoding = resp.apparent_encoding or "euc-kr"
-        tables = pd.read_html(StringIO(resp.text))
-        if tables:
-            df = tables[0].copy()
-            code_col = next((c for c in df.columns if "종목코드" in str(c) or "코드" in str(c)), None)
-            name_col = next((c for c in df.columns if "회사명" in str(c) or "종목명" in str(c)), None)
-            sec_col = next((c for c in df.columns if "업종" in str(c)), None)
-            if code_col and name_col:
-                df["Code"] = df[code_col].astype(str).str.replace(r"\D", "", regex=True).str.zfill(6)
-                df["Name"] = df[name_col].astype(str).str.strip()
-                df["Sector"] = df[sec_col].fillna("기타").astype(str).str.strip() if sec_col else "기타"
-                df = df[df["Code"].str.endswith("0") & (~df["Name"].str.contains("스팩", na=False))]
-                df = df.drop_duplicates(subset=["Code"]).reset_index(drop=True)
-                if not df.empty:
-                    return pd.DataFrame({
-                        "Code": df["Code"].values,
-                        "Ticker": (df["Code"] + ".KS").values,
-                        "Name": df["Name"].values,
-                        "Sector": df["Sector"].values,
-                    })
+        raw = fdr.StockListing("KOSPI")
+        if raw is not None and not raw.empty:
+            code_col = "Code" if "Code" in raw.columns else "Symbol"
+            df = raw[[code_col, "Name"]].rename(columns={code_col: "Code"})
     except Exception as e:
-        print(f"KIND 조회 실패({e}), 네이버 금융으로 전환합니다.")
+        print(f"[WARN] FDR KOSPI 조회 실패: {e}")
 
-    rows, seen = [], set()
-    for page in range(1, 50):
-        url = f"https://finance.naver.com/sise/sise_market_sum.naver?sosok=0&page={page}"
-        resp = requests.get(url, headers=headers, timeout=15)
-        resp.encoding = "euc-kr"
-        matches = re.findall(r'href="/item/main\.naver\?code=(\d{6})"[^>]*>([^<]+)</a>', resp.text)
-        if not matches:
-            break
-        added = 0
-        for code, name in matches:
-            name = name.strip()
-            if not name or code in seen:
-                continue
-            seen.add(code)
-            added += 1
-            if code.endswith("0") and "스팩" not in name:
-                rows.append({"Code": code, "Ticker": f"{code}.KS", "Name": name, "Sector": "기타"})
-        if added == 0:
-            break
-    return pd.DataFrame(rows).drop_duplicates(subset=["Code"]).reset_index(drop=True)
-
-
-def get_env_dev(sector: str, name: str) -> float:
-    text = f"{sector} {name}"
-    return ENV_HIGH_VOL_PCT if any(kw in text for kw in HIGH_VOL_KEYWORDS) else ENV_NORMAL_PCT
-
-
-def calc_targets_and_weights(close_price: float, ma_val: float) -> dict:
-    p1 = close_price * SPLIT_DROPS[0]
-    p2 = close_price * SPLIT_DROPS[1]
-    p3 = close_price * SPLIT_DROPS[2]
-
-    avg_price = 1.0 / (WEIGHTS[0] / p1 + WEIGHTS[1] / p2 + WEIGHTS[2] / p3)
-    stop_price = avg_price * (1.0 - STOP_LOSS_PCT)
-    tp1_price = max(ma_val, close_price * 1.02)
-
-    return {
-        "Close(1차_50%)": int(round(p1)),
-        "2차매수(-5%_25%)": int(round(p2)),
-        "3차매수(-10%_25%)": int(round(p3)),
-        "3분할평단": int(round(avg_price)),
-        "전량손절(-10%)": int(round(stop_price)),
-        f"1차익절({MA_WINDOW}일선/+2%↑)": int(round(tp1_price)),
-        "비중_1차(%)": int(WEIGHTS[0] * 100),
-        "비중_2차(%)": int(WEIGHTS[1] * 100),
-        "비중_3차(%)": int(WEIGHTS[2] * 100),
-        "최대보유일": MAX_HOLD_DAYS,
-    }
-
-
-def analyze_stock(row, t_df: pd.DataFrame, latest_date: str) -> dict | None:
-    if len(t_df) < MA_WINDOW + 15:
-        return None
-
-    close = t_df["Close"]
-    volume = t_df["Volume"]
-
-    avg_value_20d = float(((close * volume) / 1e8).rolling(window=20).mean().iloc[-1])
-    if pd.isna(avg_value_20d):
-        avg_value_20d = 0.0
-
-    ma5 = close.rolling(window=5).mean()
-    ma_base = close.rolling(window=MA_WINDOW).mean()
-    std_base = close.rolling(window=MA_WINDOW).std(ddof=0)
-    bb_lower = ma_base - BB_STD * std_base
-
-    env_dev = get_env_dev(row.Sector, row.Name)
-    env_lower = ma_base * (1.0 - env_dev)
-    disp_ref = (close / ma_base) * 100.0
-    ref_threshold = round((1.0 - env_dev) * 100.0, 1)
-
-    ema12 = close.ewm(span=12, adjust=False).mean()
-    ema26 = close.ewm(span=26, adjust=False).mean()
-    macd_line = ema12 - ema26
-    hist = macd_line - macd_line.ewm(span=9, adjust=False).mean()
-
-    if pd.isna(bb_lower.iloc[-2]) or pd.isna(env_lower.iloc[-2]) or pd.isna(ma5.iloc[-1]):
-        return None
-
-    o = float(t_df["Open"].iloc[-1])
-    h = float(t_df["High"].iloc[-1])
-    l = float(t_df["Low"].iloc[-1])
-    c = float(close.iloc[-1])
-    prev_l = float(t_df["Low"].iloc[-2])
-    prev_c = float(close.iloc[-2])
-
-    curr_bb_l, prev_bb_l = float(bb_lower.iloc[-1]), float(bb_lower.iloc[-2])
-    curr_env_l, prev_env_l = float(env_lower.iloc[-1]), float(env_lower.iloc[-2])
-
-    # ① BB(20,2) + 엔벨로프(15%/20%) 동시 이탈 및 재진입 판별
-    both_touched_prev = (prev_l <= prev_bb_l) and (prev_l <= prev_env_l)
-    both_break_now = (c < curr_bb_l) and (c < curr_env_l)
-    env_reentry = both_touched_prev and (c > curr_env_l) and (c >= curr_bb_l)
-
-    # 실제 하단선 동시 이탈 또는 재진입 이력이 전혀 없는 일반 추세 종목은 제외
-    if not (env_reentry or both_break_now or both_touched_prev):
-        return None
-
-    # ② MACD 음수 히스토그램 축소
-    hist_curr = float(hist.iloc[-1])
-    hist_prev = float(hist.iloc[-2])
-    macd_shrinking = (hist_curr < 0) and (hist_curr > hist_prev)
-
-    # ③ 하락 멈춤 캔들
-    candle_range = h - l
-    lower_wick = min(o, c) - l
-    body = abs(c - o)
-    is_long_lower_wick = candle_range > 0 and (lower_wick / candle_range) >= 0.35 and lower_wick >= body
-    is_bullish_hold = (c > o) and (l >= prev_l * 0.995)
-    candle_ok = is_long_lower_wick or is_bullish_hold
-
-    all_ok = env_reentry and macd_shrinking and candle_ok
-    gap_vs_lower = round(((c - curr_env_l) / curr_env_l) * 100, 2)
-
-    if all_ok:
-        status = "매수 후보 (BB+엔벨 재진입+MACD+캔들)"
-        priority_rank = 0
-    elif env_reentry and macd_shrinking:
-        status = "대기 (BB+엔벨 재진입+MACD · 캔들 대기)"
-        priority_rank = 1
-    elif env_reentry:
-        status = "대기 (BB+엔벨 재진입 · MACD/캔들 대기)"
-        priority_rank = 2
-    else:
-        status = "관찰 (BB+엔벨 동시 이탈 · 재진입 대기)"
-        priority_rank = 3
-
-    targets = calc_targets_and_weights(c, float(ma_base.iloc[-1]))
-
-    return {
-        "Date": latest_date,
-        "Code": row.Code,
-        "Name": row.Name,
-        "Sector": row.Sector,
-        "Priority_Rank": priority_rank,
-        "All_OK": all_ok,
-        "Both_Break_Now": both_break_now,
-        "Env_Reentry": env_reentry,
-        "MACD_Shrinking": macd_shrinking,
-        "Candle_OK": candle_ok,
-        "Status": status,
-        **targets,
-        "5일선(잔여추세)": int(round(float(ma5.iloc[-1]))),
-        "BB_Lower": int(round(curr_bb_l)),
-        "Env_Lower": int(round(curr_env_l)),
-        "Env_Pct(%)": int(env_dev * 100),
-        "Gap_vs_Lower(%)": gap_vs_lower,
-        "Change(%)": round(((c - prev_c) / prev_c) * 100, 2),
-        f"Disp{MA_WINDOW}_Ref": round(float(disp_ref.iloc[-1]), 2),
-        f"Disp{MA_WINDOW}_Ref_Limit": ref_threshold,
-        "MACD_Hist": round(hist_curr, 2),
-        "20일평균거래대금(억)": round(avg_value_20d, 1),
-    }
-
-
-def pick_top10(records: list[dict], target_n: int = TARGET_COUNT) -> list[dict]:
-    return sorted(records, key=lambda x: (x["Priority_Rank"], x["Gap_vs_Lower(%)"]))[:target_n]
-
-
-def main():
-    os.makedirs(OUTPUT_DIR, exist_ok=True)
-    universe_df = get_kospi_all_universe()
-    total_stocks = len(universe_df)
-    all_records = []
-    latest_date = pd.Timestamp.now(tz="Asia/Seoul").strftime("%Y-%m-%d")
-
-    for start in range(0, total_stocks, CHUNK_SIZE):
-        end = min(start + CHUNK_SIZE, total_stocks)
-        chunk_df = universe_df.iloc[start:end]
-        tickers = chunk_df["Ticker"].tolist()
-
+    # 2차 폴백: 한국거래소 KIND 상장법인목록 (해외 IP 차단 회피용)
+    if df.empty:
         try:
-            data = yf.download(
-                tickers, period="4mo", interval="1d",
-                auto_adjust=True, progress=False, threads=True,
+            url = (
+                "https://kind.krx.co.kr/corpgeneral/corpList.do"
+                "?method=download&searchType=13&marketType=stockMkt"
+            )
+            res = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=20)
+            res.raise_for_status()
+            tables = pd.read_html(io.BytesIO(res.content), encoding="euc-kr")
+            raw = tables[0]
+            df = raw[["종목코드", "회사명"]].rename(columns={"종목코드": "Code", "회사명": "Name"})
+        except Exception as e:
+            print(f"[WARN] KIND KOSPI 조회 실패: {e}")
+
+    if df.empty:
+        raise RuntimeError("코스피 종목 리스트를 가져오지 못했습니다.")
+
+    df["Code"] = df["Code"].astype(str).str.strip().str.zfill(6)
+    df["Name"] = df["Name"].astype(str).str.strip()
+
+    # 보통주 필터: 숫자 6자리 & 끝자리 '0' (우선주 5/7/9/K 등 제외) + 스팩/리츠 제외
+    is_common = df["Code"].str.fullmatch(r"\d{5}0")
+    is_not_excluded = ~df["Name"].str.contains("|".join(EXCLUDE_KEYWORDS), case=False, na=False)
+    df = df[is_common & is_not_excluded].drop_duplicates(subset=["Code"]).reset_index(drop=True)
+    return df
+
+
+# ==============================================================================
+# 3. yfinance 배치 시세 다운로드
+# ==============================================================================
+def download_ohlcv_batch(codes: list[str], period: str = "6mo") -> dict[str, pd.DataFrame]:
+    """종목코드 리스트를 .KS 티커로 배치 다운로드하여 {code: DataFrame} 반환"""
+    data_map: dict[str, pd.DataFrame] = {}
+
+    for i in range(0, len(codes), CHUNK_SIZE):
+        chunk = codes[i : i + CHUNK_SIZE]
+        tickers = [f"{c}.KS" for c in chunk]
+        try:
+            raw = yf.download(
+                tickers=tickers,
+                period=period,
+                interval="1d",
+                group_by="ticker",
+                auto_adjust=False,
+                progress=False,
+                threads=True,
             )
         except Exception as e:
-            print(f"청크 다운로드 오류({start}~{end}): {e}")
+            print(f"[WARN] 청크 {i}~{i+len(chunk)} 다운로드 실패: {e}")
             continue
 
-        if data is None or data.empty:
+        if raw is None or raw.empty:
             continue
 
-        latest_date = data.index.max().strftime("%Y-%m-%d")
-        is_multi = isinstance(data.columns, pd.MultiIndex)
+        # 단일 종목 vs 다중 종목 MultiIndex 분기 처리
+        if len(tickers) == 1:
+            code = chunk[0]
+            sub = raw.dropna(subset=["Close"]).copy()
+            if not sub.empty:
+                data_map[code] = sub
+        else:
+            top_cols = set(raw.columns.get_level_values(0))
+            for code, ticker in zip(chunk, tickers):
+                if ticker not in top_cols:
+                    continue
+                sub = raw[ticker].dropna(subset=["Close"]).copy()
+                if not sub.empty:
+                    data_map[code] = sub
 
-        for row in chunk_df.itertuples(index=False):
-            ticker = row.Ticker
-            try:
-                if is_multi:
-                    if ticker not in data["Close"].columns:
-                        continue
-                    t_df = pd.DataFrame({
-                        "Open": data["Open"][ticker],
-                        "High": data["High"][ticker],
-                        "Low": data["Low"][ticker],
-                        "Close": data["Close"][ticker],
-                        "Volume": data["Volume"][ticker],
-                    }).dropna()
-                else:
-                    t_df = data[["Open", "High", "Low", "Close", "Volume"]].dropna()
-            except Exception:
-                continue
+        time.sleep(0.3)
 
-            rec = analyze_stock(row, t_df, latest_date)
-            if rec:
-                all_records.append(rec)
+    return data_map
 
-    low_records = [r for r in all_records if r["20일평균거래대금(억)"] >= LOW_VALUE_EOK]
-    high_records = [r for r in all_records if r["20일평균거래대금(억)"] >= HIGH_VALUE_EOK]
 
-    top10_1eok = pick_top10(low_records, TARGET_COUNT)
-    top10_10eok = pick_top10(high_records, TARGET_COUNT)
+# ==============================================================================
+# 4. 분할매수·손절가 계산 (조화평균 기반 총시드 -10% 기준)
+# ==============================================================================
+def calc_trade_plan(close_price: float, ma20: float, weights: tuple[float, float, float]) -> dict:
+    w1, w2, w3 = weights
+    p1 = close_price
+    p2 = close_price * 0.95
+    p3 = close_price * 0.90
 
-    csv_rows = []
-    for item in top10_1eok:
-        r = dict(item)
-        r["구분"] = f"거래대금 {LOW_VALUE_EOK:g}억↑ TOP10"
-        csv_rows.append(r)
-    for item in top10_10eok:
-        r = dict(item)
-        r["구분"] = f"거래대금 {HIGH_VALUE_EOK:g}억↑ TOP10"
-        csv_rows.append(r)
+    # 금액 비중(weights) 기준 실제 평균매입단가(조화평균)
+    avg_price = 1.0 / ((w1 / p1) + (w2 / p2) + (w3 / p3))
+    stop_loss = avg_price * 0.90
+    target_1st = max(ma20, close_price * 1.02)
 
-    tp_col = f"1차익절({MA_WINDOW}일선/+2%↑)"
-    disp_col = f"Disp{MA_WINDOW}_Ref"
-    limit_col = f"Disp{MA_WINDOW}_Ref_Limit"
+    return {
+        "buy1": int(round(p1)),
+        "buy2": int(round(p2)),
+        "buy3": int(round(p3)),
+        "avg_price": int(round(avg_price)),
+        "stop_loss": int(round(stop_loss)),
+        "target_1st": int(round(target_1st)),
+    }
 
-    csv_cols = [
-        "구분", "Date", "Code", "Name", "Sector", "Status",
-        "Env_Reentry", "Both_Break_Now", "MACD_Shrinking", "Candle_OK",
-        "Close(1차_50%)", "2차매수(-5%_25%)", "3차매수(-10%_25%)",
-        "3분할평단", "전량손절(-10%)", tp_col,
-        "5일선(잔여추세)", "비중_1차(%)", "비중_2차(%)", "비중_3차(%)",
-        "최대보유일", "BB_Lower", "Env_Lower", "Env_Pct(%)",
-        "Gap_vs_Lower(%)", "Change(%)", disp_col, limit_col,
-        "MACD_Hist", "20일평균거래대금(억)",
-    ]
 
-    out_df = pd.DataFrame(csv_rows)[csv_cols] if csv_rows else pd.DataFrame(columns=csv_cols)
-    out_df.to_csv(f"{OUTPUT_DIR}/latest_candidates.csv", index=False, encoding="utf-8-sig")
+# ==============================================================================
+# 5. Tier 1 · 2 · 3 계층형 평가 로직
+# ==============================================================================
+def evaluate_kospi_tiers(code: str, name: str, df: pd.DataFrame) -> dict | None:
+    if df is None or len(df) < 35:
+        return None
 
-    def format_group(title: str, items: list[dict]) -> list[str]:
-        ok_cnt = sum(1 for x in items if x["All_OK"])
-        sec = [f"{title} (이탈·재진입 {len(items)}개 / 정식 충족 {ok_cnt}개)"]
-        if not items:
-            sec.append("  · BB+엔벨로프 동시 이탈 또는 재진입 종목 0개 (관망)")
-            return sec
-        for idx, it in enumerate(items, 1):
-            sec.append(
-                f"{idx}. {it['Name']}({it['Code']}) | {it['Status']}\n"
-                f"   1차:{it['Close(1차_50%)']:,}({it['Change(%)']:+}%) | "
-                f"2차:{it['2차매수(-5%_25%)']:,} | 3차:{it['3차매수(-10%_25%)']:,} | "
-                f"손절:{it['전량손절(-10%)']:,}\n"
-                f"   익절:{it[tp_col]:,} | BB하단:{it['BB_Lower']:,} | "
-                f"엔벨({it['Env_Pct(%)']}%):{it['Env_Lower']:,}({it['Gap_vs_Lower(%)']:+}%) | "
-                f"[참고]이격:{it[disp_col]}% | 거래대금:{it['20일평균거래대금(억)']}억"
-            )
-        return sec
+    df = df.sort_index().copy()
+    required_cols = {"Open", "High", "Low", "Close", "Volume"}
+    if not required_cols.issubset(df.columns):
+        return None
 
+    df = df.dropna(subset=["Open", "High", "Low", "Close", "Volume"])
+    if len(df) < 35:
+        return None
+
+    # 거래대금(추정): 종가 * 거래량
+    df["Amount"] = df["Close"] * df["Volume"]
+
+    # 20일 이동평균 · 볼린저밴드(20, 2.0) · 20일 이격도
+    df["MA20"] = df["Close"].rolling(20).mean()
+    df["STD20"] = df["Close"].rolling(20).std()
+    df["BB_Lower"] = df["MA20"] - 2.0 * df["STD20"]
+    df["Disp20"] = (df["Close"] / df["MA20"]) * 100.0
+    df["Ret1D"] = df["Close"].pct_change() * 100.0
+
+    # 20일 변동성 구분 (일간 수익률 표준편차 3.0% 이상 = 고변동)
+    vol20 = float(df["Ret1D"].tail(20).std())
+    is_high_vol = vol20 >= HIGH_VOL_STD_THRESHOLD
+
+    # 엔벨로프 하단선 (일반 15% / 고변동 20%)
+    strict_pct = 0.20 if is_high_vol else 0.15
+    df["Env_Strict"] = df["MA20"] * (1.0 - strict_pct)
+
+    # MACD(12, 26, 9) 히스토그램
+    ema12 = df["Close"].ewm(span=12, adjust=False).mean()
+    ema26 = df["Close"].ewm(span=26, adjust=False).mean()
+    macd = ema12 - ema26
+    signal = macd.ewm(span=9, adjust=False).mean()
+    df["MACD_Hist"] = macd - signal
+
+    cur = df.iloc[-1]
+    prev = df.iloc[-2]
+    recent3 = df.iloc[-4:-1]
+
+    if pd.isna(cur["MA20"]) or pd.isna(cur["BB_Lower"]) or cur["Close"] <= 0:
+        return None
+
+    # 유동성 필터: 당일 또는 20일 평균 거래대금 중 최소 기준 충족 확인
+    cur_amt_eok = float(cur["Amount"]) / 1e8
+    avg20_amt_eok = float(df["Amount"].tail(20).mean()) / 1e8
+    if max(cur_amt_eok, avg20_amt_eok) < MIN_AMOUNT_EOK or cur["Volume"] <= 0:
+        return None
+
+    # 공통 반전 조건: MACD 음수 축소 + 하락 멈춤 캔들
+    macd_shrinking = (cur["MACD_Hist"] < 0) and (cur["MACD_Hist"] > prev["MACD_Hist"])
+    body = abs(float(cur["Close"]) - float(cur["Open"]))
+    candle_range = max(float(cur["High"]) - float(cur["Low"]), 1e-9)
+    lower_wick = min(float(cur["Open"]), float(cur["Close"])) - float(cur["Low"])
+    stop_candle = (
+        (cur["Close"] >= cur["Open"])
+        or (lower_wick / candle_range >= 0.45)
+        or (body / candle_range <= 0.20 and cur["Close"] >= prev["Close"] * 0.99)
+    )
+
+    # [Tier 1] 기존 엄격 기준: BB + 엔벨로프(15/20%) 동시 이탈·재진입 + 반전 확인
+    both_break_recent = (
+        (recent3["Low"] <= recent3["BB_Lower"]) & (recent3["Low"] <= recent3["Env_Strict"])
+    ).any()
+    both_break_now = (cur["Close"] <= cur["BB_Lower"]) and (cur["Close"] <= cur["Env_Strict"])
+    reentry_strict = both_break_recent and (cur["Close"] > cur["Env_Strict"])
+
+    # [Tier 2] 신규 실전 관찰군: 코스피 변동성 맞춤 이격도 + BB 하단 반전
+    disp_upper = 92.0 if is_high_vol else 95.0
+    disp_lower = 85.0 if is_high_vol else 88.0
+    in_watch_disp = disp_lower <= cur["Disp20"] <= disp_upper
+    bb_touch_recent = (df.iloc[-4:]["Low"] <= df.iloc[-4:]["BB_Lower"]).any()
+    bb_reentry_or_near = bb_touch_recent and (cur["Close"] >= cur["BB_Lower"] * 0.995)
+
+    # [Tier 3] 하락 진행 대기군: 이격도 93% 이하 & BB 하단 이탈 진행 중
+    in_falling_wait = (cur["Disp20"] <= 93.0) and (cur["Close"] < cur["BB_Lower"])
+
+    tier = None
+    weights = (0.50, 0.25, 0.25)
+    status_note = ""
+
+    if (reentry_strict or both_break_now) and macd_shrinking and stop_candle:
+        tier = "Tier1_정식"
+        weights = (0.50, 0.25, 0.25)
+        status_note = "동시이탈 후 재진입" if reentry_strict else "동시이탈 중 반전시그널"
+    elif (in_watch_disp or bb_reentry_or_near) and (cur["Disp20"] <= disp_upper) and macd_shrinking and stop_candle:
+        tier = "Tier2_실전관찰"
+        weights = (0.30, 0.35, 0.35)
+        status_note = "BB하단 반전+이격도 관찰"
+    elif in_falling_wait:
+        tier = "Tier3_하락대기"
+        weights = (0.30, 0.35, 0.35)
+        status_note = "BB하단 이탈 진행(반전 대기)"
+
+    if tier is None:
+        return None
+
+    # 경고 플래그: 최근 5거래일 내 일봉 -10% 이하 급락 또는 6개월 신저가 갱신
+    shock_drop_5d = bool((df["Ret1D"].tail(5) <= -10.0).any())
+    low_6m = float(df["Low"].min())
+    is_new_low = bool(float(cur["Low"]) <= low_6m * 1.005)
+    warn_tags = []
+    if shock_drop_5d:
+        warn_tags.append("5일내-10%급락")
+    if is_new_low:
+        warn_tags.append("6개월신저가")
+    warn_text = ",".join(warn_tags) if warn_tags else ""
+
+    vol_ratio = float(cur["Volume"]) / max(float(df["Volume"].tail(20).mean()), 1.0)
+    upside_to_ma20 = (float(cur["MA20"]) / float(cur["Close"]) - 1.0) * 100.0
+    plan = calc_trade_plan(float(cur["Close"]), float(cur["MA20"]), weights)
+
+    return {
+        "Date": str(df.index[-1].date()),
+        "Tier": tier,
+        "Code": code,
+        "Name": name,
+        "Is_Large": avg20_amt_eok >= LARGE_AMOUNT_EOK,
+        "High_Vol": is_high_vol,
+        "Env_Pct": int(strict_pct * 100),
+        "Close": int(round(float(cur["Close"]))),
+        "Change_Pct": round(float(cur["Ret1D"]), 2),
+        "MA20": int(round(float(cur["MA20"]))),
+        "BB_Lower": int(round(float(cur["BB_Lower"]))),
+        "Env_Strict": int(round(float(cur["Env_Strict"]))),
+        "Disp20": round(float(cur["Disp20"]), 2),
+        "Upside_MA20_Pct": round(upside_to_ma20, 2),
+        "MACD_Hist": round(float(cur["MACD_Hist"]), 2),
+        "Vol_Ratio": round(vol_ratio, 2),
+        "Amt_Eok": round(cur_amt_eok, 1),
+        "Avg20_Amt_Eok": round(avg20_amt_eok, 1),
+        "Shock_Warn": bool(warn_tags),
+        "Warn_Text": warn_text,
+        "Status": status_note,
+        "Split_Rule": "50:25:25" if tier == "Tier1_정식" else "30:35:35",
+        "Buy1": plan["buy1"],
+        "Buy2": plan["buy2"],
+        "Buy3": plan["buy3"],
+        "Target_1st": plan["target_1st"],
+        "Stop_Loss": plan["stop_loss"],
+    }
+
+
+# ==============================================================================
+# 6. 이메일 리포트 포맷팅 및 발송
+# ==============================================================================
+def format_report_text(scanned_cnt: int, t1: pd.DataFrame, t2: pd.DataFrame, t3: pd.DataFrame) -> str:
     lines = [
-        f"=== [코스피 BB+엔벨로프 {MA_WINDOW}일선] {latest_date} 1억↑ / 10억↑ TOP 10 ===",
-        f"기준: BB({MA_WINDOW}, {BB_STD}) + 엔벨로프(일반 {int(ENV_NORMAL_PCT*100)}% / 고변동 {int(ENV_HIGH_VOL_PCT*100)}%) 동시 이탈·재진입 + MACD 음수 축소 + 멈춤 캔들",
-        f"스캔: 보통주 {total_stocks}개 (조건 해당: 1억↑ {len(low_records)}개 / 10억↑ {len(high_records)}개)",
+        f"=== [코스피 이격도 · BB+엔벨로프 통합 스캔] {TODAY_STR} ({TIME_STR}) ===",
+        f"스캔 대상: 코스피 보통주 {scanned_cnt}개 (거래대금 10억 이상)",
+        f"요약: Tier 1 정식 {len(t1)}건 | Tier 2 실전관찰 {len(t2)}건 | Tier 3 하락대기 {len(t3)}건",
         "",
-        *format_group(f"[1] 거래대금 {LOW_VALUE_EOK:g}억↑ TOP 10", top10_1eok),
-        "",
-        *format_group(f"[2] 거래대금 {HIGH_VALUE_EOK:g}억↑ TOP 10", top10_10eok),
     ]
 
-    summary_text = "\n".join(lines)
-    with open(f"{OUTPUT_DIR}/daily_report_summary.txt", "w", encoding="utf-8") as f:
-        f.write(summary_text)
+    # Tier 1
+    lines.append(f"[Tier 1] 정식 매수 (BB+엔벨 15%/20% 동시 이탈·재진입 + MACD축소 + 멈춤캔들): {len(t1)}건")
+    if t1.empty:
+        lines.append("  · 해당 종목 없음 (관망)")
+    else:
+        for idx, r in enumerate(t1.itertuples(), start=1):
+            tag = "[대형] " if r.Is_Large else ""
+            warn = f" [⚠{r.Warn_Text}]" if r.Warn_Text else ""
+            lines.append(
+                f"  {idx}. {tag}{r.Name}({r.Code}) | {r.Close:,}원({r.Change_Pct:+.2f}%) | "
+                f"이격:{r.Disp20:.2f}% | 20일선여력:+{r.Upside_MA20_Pct:.1f}% | 대금:{r.Amt_Eok:.0f}억{warn}"
+            )
+            lines.append(
+                f"     분할(50:25:25): {r.Buy1:,} / {r.Buy2:,} / {r.Buy3:,} | "
+                f"1차익절(20일선): {r.Target_1st:,} | 전량손절(-10%): {r.Stop_Loss:,}"
+            )
+    lines.append("")
 
-    print(summary_text)
+    # Tier 2
+    t2_show = t2.head(TIER2_TOP_N)
+    lines.append(
+        f"[Tier 2] 실전 관찰군 (이격도 일반88~95%/고변동85~92% + BB하단 + MACD축소 + 멈춤캔들): "
+        f"총 {len(t2)}건 (상위 {len(t2_show)}건 표시)"
+    )
+    if t2_show.empty:
+        lines.append("  · 해당 종목 없음")
+    else:
+        for idx, r in enumerate(t2_show.itertuples(), start=1):
+            tag = "[대형] " if r.Is_Large else ""
+            vol_tag = "고변동" if r.High_Vol else "일반"
+            warn = f" [⚠{r.Warn_Text}]" if r.Warn_Text else ""
+            lines.append(
+                f"  {idx}. {tag}{r.Name}({r.Code}) [{vol_tag}] | {r.Close:,}원({r.Change_Pct:+.2f}%) | "
+                f"이격:{r.Disp20:.2f}% | 여력:+{r.Upside_MA20_Pct:.1f}% | 거래량비:{r.Vol_Ratio:.2f}x | 대금:{r.Amt_Eok:.0f}억{warn}"
+            )
+            lines.append(
+                f"     분할(30:35:35): {r.Buy1:,} / {r.Buy2:,} / {r.Buy3:,} | "
+                f"1차익절(20일선): {r.Target_1st:,} | 전량손절(-10%): {r.Stop_Loss:,}"
+            )
+    lines.append("")
+
+    # Tier 3 (대형주 우선 상위 5개)
+    t3_large = t3[t3["Is_Large"]]
+    t3_show = (t3_large if not t3_large.empty else t3).head(TIER3_TOP_N)
+    lines.append(
+        f"[Tier 3] 하락 진행 대기군 (이격 93% 이하 · BB하단 이탈, 반전 미확인 · 진입금지): "
+        f"총 {len(t3)}건 (상위 {len(t3_show)}건)"
+    )
+    if t3_show.empty:
+        lines.append("  · 해당 종목 없음")
+    else:
+        for idx, r in enumerate(t3_show.itertuples(), start=1):
+            tag = "[대형] " if r.Is_Large else ""
+            warn = f" [⚠{r.Warn_Text}]" if r.Warn_Text else ""
+            lines.append(
+                f"  {idx}. {tag}{r.Name}({r.Code}) | {r.Close:,}원({r.Change_Pct:+.2f}%) | "
+                f"이격:{r.Disp20:.2f}% | BB하단:{r.BB_Lower:,} | 대금:{r.Amt_Eok:.0f}억{warn} -> 재진입 캔들 대기"
+            )
+
+    lines.append("")
+    lines.append("* 전체 스캔 결과는 첨부 CSV 파일(kospi_tiered_candidates.csv)에서 확인할 수 있습니다.")
+    lines.append("* [⚠악재체크] 태그 종목은 유상증자·어닝쇼크·오버행 공시를 반드시 확인 후 배제하세요.")
+    return "\n".join(lines)
+
+
+def send_email(subject: str, body_text: str, csv_path: str | None = None) -> None:
+    email_addr = os.environ.get("EMAIL_ADDRESS", "").strip()
+    email_pass = os.environ.get("EMAIL_PASSWORD", "").strip()
+    recipient = os.environ.get("RECIPIENT_EMAIL", email_addr).strip() or email_addr
+
+    if not email_addr or not email_pass:
+        print("[WARN] EMAIL_ADDRESS 또는 EMAIL_PASSWORD 환경변수가 없어 메일 발송을 생략합니다.")
+        print(body_text)
+        return
+
+    msg = MIMEMultipart()
+    msg["From"] = email_addr
+    msg["To"] = recipient
+    msg["Subject"] = subject
+    msg.attach(MIMEText(body_text, "plain", "utf-8"))
+
+    if csv_path and os.path.exists(csv_path):
+        with open(csv_path, "rb") as f:
+            part = MIMEApplication(f.read(), Name=os.path.basename(csv_path))
+        part["Content-Disposition"] = f'attachment; filename="{os.path.basename(csv_path)}"'
+        msg.attach(part)
+
+    with smtplib.SMTP_SSL("smtp.gmail.com", 465) as smtp:
+        smtp.login(email_addr, email_pass)
+        smtp.send_message(msg)
+
+    print(f"[OK] 이메일 발송 완료: {subject}")
+
+
+# ==============================================================================
+# 7. 메인 실행
+# ==============================================================================
+def main() -> None:
+    print(f"[INFO] 코스피 계층형 스크리너 시작 ({TODAY_STR} {TIME_STR})")
+    universe = fetch_kospi_universe()
+    print(f"[INFO] 스캔 대상 코스피 보통주: {len(universe)}개")
+
+    ohlcv_map = download_ohlcv_batch(universe["Code"].tolist(), period="6mo")
+    print(f"[INFO] 시세 수집 완료: {len(ohlcv_map)}개")
+
+    results = []
+    for row in universe.itertuples():
+        df_stock = ohlcv_map.get(row.Code)
+        evaluated = evaluate_kospi_tiers(row.Code, row.Name, df_stock)
+        if evaluated is not None:
+            results.append(evaluated)
+
+    columns = [
+        "Date", "Tier", "Code", "Name", "Is_Large", "High_Vol", "Env_Pct",
+        "Close", "Change_Pct", "MA20", "BB_Lower", "Env_Strict", "Disp20",
+        "Upside_MA20_Pct", "MACD_Hist", "Vol_Ratio", "Amt_Eok", "Avg20_Amt_Eok",
+        "Shock_Warn", "Warn_Text", "Status", "Split_Rule",
+        "Buy1", "Buy2", "Buy3", "Target_1st", "Stop_Loss",
+    ]
+    res_df = pd.DataFrame(results, columns=columns)
+
+    # 정렬 우선순위: 대형주(100억↑) -> 악재경고 없음 -> 이격도 깊은 순
+    sort_cols = ["Is_Large", "Shock_Warn", "Disp20"]
+    sort_asc = [False, True, True]
+
+    t1 = res_df[res_df["Tier"] == "Tier1_정식"].sort_values(sort_cols, ascending=sort_asc)
+    t2 = res_df[res_df["Tier"] == "Tier2_실전관찰"].sort_values(sort_cols, ascending=sort_asc)
+    t3 = res_df[res_df["Tier"] == "Tier3_하락대기"].sort_values(sort_cols, ascending=sort_asc)
+
+    csv_path = "kospi_tiered_candidates.csv"
+    combined = pd.concat([t1, t2, t3], ignore_index=True)
+    combined.to_csv(csv_path, index=False, encoding="utf-8-sig")
+
+    subject = (
+        f"[코스피 통합 스캔] {TODAY_STR} | "
+        f"T1:{len(t1)} · T2:{len(t2)} · T3:{len(t3)}"
+    )
+    body_text = format_report_text(len(ohlcv_map), t1, t2, t3)
+    print(body_text)
+
+    send_email(subject, body_text, csv_path if not combined.empty else None)
 
 
 if __name__ == "__main__":
