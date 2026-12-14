@@ -1,0 +1,187 @@
+import os
+import datetime
+import requests
+import pandas as pd
+import numpy as np
+import yfinance as yf
+from io import StringIO
+
+# ==========================================
+# 1. 유니버스 수집 (S&P 500 + NASDAQ 100)
+# ==========================================
+def get_us_universe():
+    headers = {"User-Agent": "Mozilla/5.0"}
+    tickers = set()
+    try:
+        # S&P 500
+        url_sp = "https://en.wikipedia.org/wiki/List_of_S%26P_500_companies"
+        res_sp = requests.get(url_sp, headers=headers, timeout=15)
+        df_sp = pd.read_html(StringIO(res_sp.text))[0]
+        tickers.update(df_sp["Symbol"].str.replace(".", "-", regex=False).tolist())
+    except Exception as e:
+        print(f"S&P 500 수집 실패: {e}")
+
+    try:
+        # NASDAQ 100
+        url_ndx = "https://en.wikipedia.org/wiki/Nasdaq-100"
+        res_ndx = requests.get(url_ndx, headers=headers, timeout=15)
+        tables = pd.read_html(StringIO(res_ndx.text))
+        for t in tables:
+            if "Ticker" in t.columns:
+                tickers.update(t["Ticker"].str.replace(".", "-", regex=False).tolist())
+                break
+            elif "Symbol" in t.columns:
+                tickers.update(t["Symbol"].str.replace(".", "-", regex=False).tolist())
+                break
+    except Exception as e:
+        print(f"NASDAQ 100 수집 실패: {e}")
+
+    return sorted(list(tickers))
+
+# ==========================================
+# 2. 시장 신호등 (QQQ 10일선 vs 20일선, 200일선)
+# ==========================================
+def check_market_signal():
+    qqq = yf.download("QQQ", period="1y", progress=False, auto_adjust=True)
+    if isinstance(qqq.columns, pd.MultiIndex):
+        qqq.columns = qqq.columns.get_level_values(0)
+
+    close = qqq["Close"]
+    ma10 = close.rolling(10).mean().iloc[-1]
+    ma20 = close.rolling(20).mean().iloc[-1]
+    ma200 = close.rolling(200).mean().iloc[-1]
+    curr = close.iloc[-1]
+
+    is_green = (ma10 > ma20) and (curr > ma200)
+    status = "🟢 매수 허용 (상승 추세)" if is_green else "🔴 매수 금지 (하락/조정장 - 현금 관망)"
+
+    info = {
+        "status": status,
+        "is_green": is_green,
+        "close": round(curr, 2),
+        "ma10": round(ma10, 2),
+        "ma20": round(ma20, 2),
+        "ma200": round(ma200, 2),
+    }
+    return info
+
+# ==========================================
+# 3. 쿨라메기 돌파 매매 스크리너
+# ==========================================
+def run_qullamaggie_screener(tickers):
+    print(f"총 {len(tickers)}개 종목 데이터 다운로드 중...")
+    data = yf.download(tickers, period="1y", group_by="ticker", progress=False, auto_adjust=True, threads=True)
+
+    metrics = []
+    for t in tickers:
+        try:
+            df = data[t].dropna()
+            if len(df) < 130:
+                continue
+
+            close = df["Close"]
+            high = df["High"]
+            low = df["Low"]
+            vol = df["Volume"]
+
+            curr_close = close.iloc[-1]
+            # 최소 주가 및 유동성 필터 ($10 이상, 20일 평균 거래대금 $2,000만 이상)
+            avg_dollar_vol = (close.iloc[-20:] * vol.iloc[-20:]).mean()
+            if curr_close < 10 or avg_dollar_vol < 20_000_000:
+                continue
+
+            # 1, 3, 6개월 수익률 (21, 63, 126 거래일)
+            ret_1m = (curr_close / close.iloc[-22] - 1) * 100
+            ret_3m = (curr_close / close.iloc[-64] - 1) * 100
+            ret_6m = (curr_close / close.iloc[-127] - 1) * 100
+
+            # 이동평균선 정배열 (종가 > 20일선 > 50일선)
+            ma10 = close.rolling(10).mean().iloc[-1]
+            ma20 = close.rolling(20).mean().iloc[-1]
+            ma50 = close.rolling(50).mean().iloc[-1]
+
+            # 최근 1~3주(10거래일) 횡보 & 변동폭 축소 체크
+            box_high = high.iloc[-10:].max()
+            box_low = low.iloc[-10:].min()
+            box_range_pct = (box_high - box_low) / box_low * 100
+            pivot_gap_pct = (curr_close / box_high - 1) * 100
+
+            # 거래량 감소 체크 (최근 5일 평균 거래량 / 최근 50일 평균 거래량)
+            vol_5d = vol.iloc[-5:].mean()
+            vol_50d = vol.iloc[-50:].mean()
+            vol_ratio = (vol_5d / vol_50d) * 100 if vol_50d > 0 else 100
+
+            # ADR(20일 평균 일일 변동폭 %) - 쿨라메기는 변동성 큰 주도주(ADR 3.5% 이상) 선호
+            adr_20 = ((high.iloc[-20:] / low.iloc[-20:]) - 1).mean() * 100
+
+            metrics.append({
+                "Ticker": t,
+                "Close": round(curr_close, 2),
+                "Ret_1M(%)": round(ret_1m, 1),
+                "Ret_3M(%)": round(ret_3m, 1),
+                "Ret_6M(%)": round(ret_6m, 1),
+                "Mom_Score": round((ret_1m + ret_3m + ret_6m) / 3, 1),
+                "Pivot_10D": round(box_high, 2),
+                "Pivot_Gap(%)": round(pivot_gap_pct, 2),
+                "Box_Range(%)": round(box_range_pct, 2),
+                "Vol_5D_vs_50D(%)": round(vol_ratio, 1),
+                "ADR_20(%)": round(adr_20, 2),
+                "Above_MA": (curr_close > ma20) and (ma20 > ma50)
+            })
+        except Exception:
+            continue
+
+    df_all = pd.DataFrame(metrics)
+    if df_all.empty:
+        return df_all
+
+    # 상위 주도주 필터 (모멘텀 종합 점수 상위 10% 이내)
+    cutoff = df_all["Mom_Score"].quantile(0.90)
+    leaders = df_all[df_all["Mom_Score"] >= cutoff].copy()
+
+    # 횡보(박스권 15% 이내) + 거래량 감소(50일 평균의 90% 이하) + 정배열
+    candidates = leaders[
+        (leaders["Above_MA"] == True) &
+        (leaders["Box_Range(%)"] <= 15.0) &
+        (leaders["Vol_5D_vs_50D(%)"] <= 90.0) &
+        (leaders["Pivot_Gap(%)"] >= -7.0)
+    ].sort_values(by="Mom_Score", ascending=False)
+
+    return candidates.head(15)
+
+def main():
+    os.makedirs("output", exist_ok=True)
+    today_str = datetime.datetime.now().strftime("%Y-%m-%d")
+
+    signal = check_market_signal()
+    tickers = get_us_universe()
+    candidates = run_qullamaggie_screener(tickers)
+
+    # CSV 저장
+    csv_path = "output/qullamaggie_candidates.csv"
+    candidates.to_csv(csv_path, index=False, encoding="utf-8-sig")
+
+    # 요약 리포트 저장
+    summary_lines = [
+        f"# 쿨라메기 돌파 매매 스크리너 ({today_str})",
+        f"## 🚦 시장 신호등: {signal['status']}",
+        f"- **QQQ 종가:** ${signal['close']} | **10일선:** ${signal['ma10']} | **20일선:** ${signal['ma20']} | **200일선:** ${signal['ma200']}",
+        ""
+    ]
+
+    if not signal["is_green"]:
+        summary_lines.append("> ⚠️ **경고:** 나스닥(QQQ) 10일선이 20일선 아래이거나 200일선 이탈 상태입니다. 쿨라메기 원칙상 **신규 돌파 매수를 금지**하고 현금을 지키세요.\n")
+
+    summary_lines.append(f"## 🎯 돌파 대기 주도주 후보 ({len(candidates)}개)")
+    if candidates.empty:
+        summary_lines.append("조건을 충족하는 돌파 대기 종목이 없습니다.")
+    else:
+        summary_lines.append(candidates[["Ticker", "Close", "Pivot_10D", "Pivot_Gap(%)", "Box_Range(%)", "Vol_5D_vs_50D(%)", "Ret_3M(%)", "ADR_20(%)"]].to_markdown(index=False))
+
+    with open("output/qullamaggie_summary.md", "w", encoding="utf-8") as f:
+        f.write("\n".join(summary_lines))
+
+    print("\n".join(summary_lines))
+
+if __name__ == "__main__":
+    main()
