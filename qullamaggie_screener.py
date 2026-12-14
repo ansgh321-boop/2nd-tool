@@ -7,6 +7,16 @@ import yfinance as yf
 from io import StringIO
 
 # ==========================================
+# 0. 스크리너 핵심 기준 설정
+# ==========================================
+MIN_PRICE = 10.0                # 최소 주가 ($10 이상)
+MIN_DOLLAR_VOL = 20_000_000     # 최소 일평균 거래대금 ($2,000만 이상)
+MIN_ADR_PCT = 1.5               # 최소 변동성 기준 (ADR 1.5% 미만 M&A·저변동 종목 제외)
+MAX_BOX_RANGE_PCT = 15.0        # 최근 10일 횡보 박스권 최대 폭 (%)
+MAX_VOL_RATIO_PCT = 90.0        # 50일 평균 대비 최근 5일 거래량 감소 기준 (%)
+MIN_PIVOT_GAP_PCT = -7.0        # 10일 피벗 대비 최소 근접도 (%)
+
+# ==========================================
 # 1. 유니버스 수집 (S&P 500 + NASDAQ 100)
 # ==========================================
 def get_us_universe():
@@ -85,9 +95,9 @@ def run_qullamaggie_screener(tickers):
             vol = df["Volume"]
 
             curr_close = close.iloc[-1]
-            # 최소 주가 및 유동성 필터 ($10 이상, 20일 평균 거래대금 $2,000만 이상)
+            # 최소 주가 및 유동성 필터
             avg_dollar_vol = (close.iloc[-20:] * vol.iloc[-20:]).mean()
-            if curr_close < 10 or avg_dollar_vol < 20_000_000:
+            if curr_close < MIN_PRICE or avg_dollar_vol < MIN_DOLLAR_VOL:
                 continue
 
             # 1, 3, 6개월 수익률 (21, 63, 126 거래일)
@@ -96,7 +106,6 @@ def run_qullamaggie_screener(tickers):
             ret_6m = (curr_close / close.iloc[-127] - 1) * 100
 
             # 이동평균선 정배열 (종가 > 20일선 > 50일선)
-            ma10 = close.rolling(10).mean().iloc[-1]
             ma20 = close.rolling(20).mean().iloc[-1]
             ma50 = close.rolling(50).mean().iloc[-1]
 
@@ -111,7 +120,7 @@ def run_qullamaggie_screener(tickers):
             vol_50d = vol.iloc[-50:].mean()
             vol_ratio = (vol_5d / vol_50d) * 100 if vol_50d > 0 else 100
 
-            # ADR(20일 평균 일일 변동폭 %) - 쿨라메기는 변동성 큰 주도주(ADR 3.5% 이상) 선호
+            # ADR(20일 평균 일일 변동폭 %) - M&A로 묶인 초저변동 종목 판별용
             adr_20 = ((high.iloc[-20:] / low.iloc[-20:]) - 1).mean() * 100
 
             metrics.append({
@@ -139,12 +148,13 @@ def run_qullamaggie_screener(tickers):
     cutoff = df_all["Mom_Score"].quantile(0.90)
     leaders = df_all[df_all["Mom_Score"] >= cutoff].copy()
 
-    # 횡보(박스권 15% 이내) + 거래량 감소(50일 평균의 90% 이하) + 정배열
+    # 횡보(박스권 15% 이내) + 거래량 감소 + 정배열 + M&A/저변동 제외(ADR 1.5% 이상)
     candidates = leaders[
         (leaders["Above_MA"] == True) &
-        (leaders["Box_Range(%)"] <= 15.0) &
-        (leaders["Vol_5D_vs_50D(%)"] <= 90.0) &
-        (leaders["Pivot_Gap(%)"] >= -7.0)
+        (leaders["Box_Range(%)"] <= MAX_BOX_RANGE_PCT) &
+        (leaders["Vol_5D_vs_50D(%)"] <= MAX_VOL_RATIO_PCT) &
+        (leaders["Pivot_Gap(%)"] >= MIN_PIVOT_GAP_PCT) &
+        (leaders["ADR_20(%)"] >= MIN_ADR_PCT)
     ].sort_values(by="Mom_Score", ascending=False)
 
     return candidates.head(15)
@@ -166,6 +176,7 @@ def main():
         f"# 쿨라메기 돌파 매매 스크리너 ({today_str})",
         f"## 🚦 시장 신호등: {signal['status']}",
         f"- **QQQ 종가:** ${signal['close']} | **10일선:** ${signal['ma10']} | **20일선:** ${signal['ma20']} | **200일선:** ${signal['ma200']}",
+        f"- **적용 필터:** 모멘텀 상위 10% · 정배열 · 10일 박스권 {MAX_BOX_RANGE_PCT}%↓ · 거래량 {MAX_VOL_RATIO_PCT}%↓ · **ADR {MIN_ADR_PCT}%↑ (M&A·저변동 제외)**",
         ""
     ]
 
