@@ -1,2 +1,2 @@
 ﻿Date,Universe,Ticker,Name,Sector,Priority,Status,Env_Reentry,Both_Break_Now,MACD_Shrinking,Candle_OK,Close(1차_50%),2차매수(-5%_25%),3차매수(-10%_25%),전량손절(총시드-10%),1차익절(20일선/+2%↑),5일선(잔여추세),BB_Lower,Env_Lower,Env_Pct(%),Change(%),Disp20,Disp20_Limit,MACD_Hist
-2026-12-14,러셀/중소형 TOP500,HUBS,HubSpot,Information Technology,일반,매수 후보 (BB+엔벨 재진입+MACD+캔들),True,False,True,True,172.4,163.78,155.16,149.06,195.54,176.3,165.05,166.21,15,3.06,88.17,85.0,-2.2226
+2026-12-14,러셀/중소형 TOP500,HUBS,HubSpot,Information Technology,일반,매수 후보 (BB+엔벨 재진입+MACD+캔들),True,False,True,True,171.45,162.88,154.3,148.24,195.49,176.11,164.86,166.17,15,2.49,87.7,85.0,-2.2832
