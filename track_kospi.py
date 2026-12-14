@@ -1,5 +1,6 @@
 import io
 import os
+import re
 import smtplib
 import time
 from datetime import datetime, timedelta, timezone
@@ -12,6 +13,7 @@ import numpy as np
 import pandas as pd
 import requests
 import yfinance as yf
+from bs4 import BeautifulSoup
 
 # ==============================================================================
 # 1. 기본 설정
@@ -31,39 +33,139 @@ CHUNK_SIZE = 100               # yfinance 배치 다운로드 단위
 
 EXCLUDE_KEYWORDS = ("스팩", "리츠", "인프라", "선박투자", "부동산투자", "ETN", "ETF")
 
+COMMON_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) "
+        "Chrome/131.0.0.0 Safari/537.36"
+    ),
+    "Accept-Language": "ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7",
+}
+
 
 # ==============================================================================
-# 2. 코스피 보통주 유니버스 수집 (다중 폴백)
+# 2. 코스피 보통주 유니버스 수집 (해외 IP 안전 4단계 폴백)
 # ==============================================================================
+def _fetch_from_naver_mobile_api() -> pd.DataFrame:
+    rows = []
+    seen = set()
+    headers = {**COMMON_HEADERS, "Referer": "https://m.stock.naver.com/"}
+
+    for page in range(1, 60):
+        url = f"https://m.stock.naver.com/api/stocks/marketValue/KOSPI?page={page}&pageSize=100"
+        res = requests.get(url, headers=headers, timeout=15)
+        res.raise_for_status()
+        data = res.json()
+        stocks = data.get("stocks") or []
+        if not stocks:
+            break
+
+        added = 0
+        for item in stocks:
+            code = str(item.get("itemCode", "")).strip()
+            name = str(item.get("stockName", "")).strip()
+            if code and name and code not in seen:
+                seen.add(code)
+                rows.append({"Code": code, "Name": name})
+                added += 1
+
+        total_cnt = int(data.get("totalCount") or 0)
+        if added == 0 or (total_cnt > 0 and len(seen) >= total_cnt):
+            break
+        time.sleep(0.1)
+
+    return pd.DataFrame(rows)
+
+
+def _fetch_from_naver_pc_web() -> pd.DataFrame:
+    rows = []
+    seen = set()
+    headers = {**COMMON_HEADERS, "Referer": "https://finance.naver.com/"}
+
+    for page in range(1, 60):
+        url = f"https://finance.naver.com/sise/sise_market_sum.naver?sosok=0&page={page}"
+        res = requests.get(url, headers=headers, timeout=15)
+        res.raise_for_status()
+        html = res.content.decode("euc-kr", errors="ignore")
+        soup = BeautifulSoup(html, "html.parser")
+
+        added = 0
+        for a in soup.select("table.type_2 a.tltle"):
+            href = a.get("href", "")
+            m = re.search(r"code=(\d{6})", href)
+            if not m:
+                continue
+            code = m.group(1)
+            name = a.get_text(strip=True)
+            if code not in seen and name:
+                seen.add(code)
+                rows.append({"Code": code, "Name": name})
+                added += 1
+
+        if added == 0:
+            break
+        time.sleep(0.1)
+
+    return pd.DataFrame(rows)
+
+
 def fetch_kospi_universe() -> pd.DataFrame:
     df = pd.DataFrame()
+    source_used = ""
 
-    # 1차 시도: FinanceDataReader KOSPI
+    # 1차 시도: 네이버 증권 모바일 JSON API (GitHub Actions 해외 IP 가장 안정적)
     try:
-        raw = fdr.StockListing("KOSPI")
-        if raw is not None and not raw.empty:
-            code_col = "Code" if "Code" in raw.columns else "Symbol"
-            df = raw[[code_col, "Name"]].rename(columns={code_col: "Code"})
+        df = _fetch_from_naver_mobile_api()
+        if not df.empty:
+            source_used = "네이버 모바일 API"
     except Exception as e:
-        print(f"[WARN] FDR KOSPI 조회 실패: {e}")
+        print(f"[WARN] 네이버 모바일 API 조회 실패: {e}")
 
-    # 2차 폴백: 한국거래소 KIND 상장법인목록
+    # 2차 폴백: 네이버 금융 PC 시가총액 페이지
+    if df.empty:
+        try:
+            df = _fetch_from_naver_pc_web()
+            if not df.empty:
+                source_used = "네이버 PC 웹"
+        except Exception as e:
+            print(f"[WARN] 네이버 PC 웹 조회 실패: {e}")
+
+    # 3차 폴백: FinanceDataReader (KOSPI -> KRX 순차 시도)
+    if df.empty:
+        for market in ("KOSPI", "KRX"):
+            try:
+                raw = fdr.StockListing(market)
+                if raw is not None and not raw.empty:
+                    if market == "KRX" and "Market" in raw.columns:
+                        raw = raw[raw["Market"].astype(str).str.upper() == "KOSPI"]
+                    code_col = "Code" if "Code" in raw.columns else "Symbol"
+                    df = raw[[code_col, "Name"]].rename(columns={code_col: "Code"})
+                    if not df.empty:
+                        source_used = f"FDR({market})"
+                        break
+            except Exception as e:
+                print(f"[WARN] FDR {market} 조회 실패: {e}")
+
+    # 4차 폴백: 한국거래소 KIND 상장법인목록
     if df.empty:
         try:
             url = (
                 "https://kind.krx.co.kr/corpgeneral/corpList.do"
                 "?method=download&searchType=13&marketType=stockMkt"
             )
-            res = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=20)
+            headers = {**COMMON_HEADERS, "Referer": "https://kind.krx.co.kr/"}
+            res = requests.get(url, headers=headers, timeout=20)
             res.raise_for_status()
             tables = pd.read_html(io.BytesIO(res.content), encoding="euc-kr")
             raw = tables[0]
             df = raw[["종목코드", "회사명"]].rename(columns={"종목코드": "Code", "회사명": "Name"})
+            if not df.empty:
+                source_used = "KIND"
         except Exception as e:
             print(f"[WARN] KIND KOSPI 조회 실패: {e}")
 
     if df.empty:
-        raise RuntimeError("코스피 종목 리스트를 가져오지 못했습니다.")
+        raise RuntimeError("모든 소스에서 코스피 종목 리스트를 가져오지 못했습니다.")
 
     df["Code"] = df["Code"].astype(str).str.strip().str.zfill(6)
     df["Name"] = df["Name"].astype(str).str.strip()
@@ -71,6 +173,7 @@ def fetch_kospi_universe() -> pd.DataFrame:
     is_common = df["Code"].str.fullmatch(r"\d{5}0")
     is_not_excluded = ~df["Name"].str.contains("|".join(EXCLUDE_KEYWORDS), case=False, na=False)
     df = df[is_common & is_not_excluded].drop_duplicates(subset=["Code"]).reset_index(drop=True)
+    print(f"[INFO] 종목 리스트 수집 성공 ({source_used}): 보통주 {len(df)}개")
     return df
 
 
@@ -369,7 +472,7 @@ def format_report_text(scanned_cnt: int, t1: pd.DataFrame, t2: pd.DataFrame, t3:
             )
     lines.append("")
 
-    # Tier 3 (대형주 우선 정렬된 상위 N건)
+    # Tier 3
     t3_show = t3.head(TIER3_TOP_N)
     lines.append(
         f"[Tier 3] 하락 진행 대기군 (이격 92.5% 이하 또는 94% 이하+BB이탈 · 반전 미확인 · 진입금지): "
