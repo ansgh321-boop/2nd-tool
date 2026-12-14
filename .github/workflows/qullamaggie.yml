@@ -2,8 +2,8 @@ name: Qullamaggie Daily Screener
 
 on:
   schedule:
-    # 월~금 한국시간 07:00 (UTC 22:00, 전날 일~목 밤)
-    - cron: '0 22 * * 0-4'
+    # 화~토 한국시간 07:00 (UTC 22:00, 전날 월~금 밤 미국 장 마감 후)
+    - cron: '0 22 * * 1-5'
   workflow_dispatch:
 
 permissions:
@@ -27,6 +27,9 @@ jobs:
           pip install yfinance pandas numpy requests lxml tabulate
 
       - name: Run Qullamaggie Screener
+        env:
+          EMAIL_ADDRESS: ${{ secrets.EMAIL_ADDRESS }}
+          EMAIL_PASSWORD: ${{ secrets.EMAIL_PASSWORD }}
         run: python qullamaggie_screener.py
 
       - name: Commit and push results
