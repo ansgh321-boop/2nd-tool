@@ -36,7 +36,6 @@ EXCLUDE_KEYWORDS = ("스팩", "리츠", "인프라", "선박투자", "부동산�
 # 2. 코스피 보통주 유니버스 수집 (다중 폴백)
 # ==============================================================================
 def fetch_kospi_universe() -> pd.DataFrame:
-    """코스피 보통주(코드 6자리, 끝자리 0) 종목 리스트 반환: [Code, Name]"""
     df = pd.DataFrame()
 
     # 1차 시도: FinanceDataReader KOSPI
@@ -48,7 +47,7 @@ def fetch_kospi_universe() -> pd.DataFrame:
     except Exception as e:
         print(f"[WARN] FDR KOSPI 조회 실패: {e}")
 
-    # 2차 폴백: 한국거래소 KIND 상장법인목록 (해외 IP 차단 회피용)
+    # 2차 폴백: 한국거래소 KIND 상장법인목록
     if df.empty:
         try:
             url = (
@@ -69,7 +68,6 @@ def fetch_kospi_universe() -> pd.DataFrame:
     df["Code"] = df["Code"].astype(str).str.strip().str.zfill(6)
     df["Name"] = df["Name"].astype(str).str.strip()
 
-    # 보통주 필터: 숫자 6자리 & 끝자리 '0' (우선주 5/7/9/K 등 제외) + 스팩/리츠 제외
     is_common = df["Code"].str.fullmatch(r"\d{5}0")
     is_not_excluded = ~df["Name"].str.contains("|".join(EXCLUDE_KEYWORDS), case=False, na=False)
     df = df[is_common & is_not_excluded].drop_duplicates(subset=["Code"]).reset_index(drop=True)
@@ -77,10 +75,9 @@ def fetch_kospi_universe() -> pd.DataFrame:
 
 
 # ==============================================================================
-# 3. yfinance 배치 시세 다운로드
+# 3. yfinance 배치 시세 다운로드 (구버전/신버전 MultiIndex 모두 호환)
 # ==============================================================================
 def download_ohlcv_batch(codes: list[str], period: str = "6mo") -> dict[str, pd.DataFrame]:
-    """종목코드 리스트를 .KS 티커로 배치 다운로드하여 {code: DataFrame} 반환"""
     data_map: dict[str, pd.DataFrame] = {}
 
     for i in range(0, len(codes), CHUNK_SIZE):
@@ -97,26 +94,31 @@ def download_ohlcv_batch(codes: list[str], period: str = "6mo") -> dict[str, pd.
                 threads=True,
             )
         except Exception as e:
-            print(f"[WARN] 청크 {i}~{i+len(chunk)} 다운로드 실패: {e}")
+            print(f"[WARN] 청크 {i}~{i + len(chunk)} 다운로드 실패: {e}")
             continue
 
         if raw is None or raw.empty:
             continue
 
-        # 단일 종목 vs 다중 종목 MultiIndex 분기 처리
-        if len(tickers) == 1:
-            code = chunk[0]
-            sub = raw.dropna(subset=["Close"]).copy()
-            if not sub.empty:
-                data_map[code] = sub
-        else:
-            top_cols = set(raw.columns.get_level_values(0))
+        if isinstance(raw.columns, pd.MultiIndex):
+            lvl0 = set(raw.columns.get_level_values(0))
+            lvl1 = set(raw.columns.get_level_values(1))
             for code, ticker in zip(chunk, tickers):
-                if ticker not in top_cols:
+                if ticker in lvl0:
+                    sub = raw[ticker].copy()
+                elif ticker in lvl1:
+                    sub = raw.xs(ticker, axis=1, level=1).copy()
+                else:
                     continue
-                sub = raw[ticker].dropna(subset=["Close"]).copy()
+                if "Close" in sub.columns:
+                    sub = sub.dropna(subset=["Close"])
+                    if not sub.empty:
+                        data_map[code] = sub
+        else:
+            if len(chunk) == 1 and "Close" in raw.columns:
+                sub = raw.dropna(subset=["Close"]).copy()
                 if not sub.empty:
-                    data_map[code] = sub
+                    data_map[chunk[0]] = sub
 
         time.sleep(0.3)
 
@@ -124,7 +126,7 @@ def download_ohlcv_batch(codes: list[str], period: str = "6mo") -> dict[str, pd.
 
 
 # ==============================================================================
-# 4. 분할매수·손절가 계산 (조화평균 기반 총시드 -10% 기준)
+# 4. 분할매수·손절가 계산 (조화평균 기반 총시드 -10%)
 # ==============================================================================
 def calc_trade_plan(close_price: float, ma20: float, weights: tuple[float, float, float]) -> dict:
     w1, w2, w3 = weights
@@ -132,7 +134,6 @@ def calc_trade_plan(close_price: float, ma20: float, weights: tuple[float, float
     p2 = close_price * 0.95
     p3 = close_price * 0.90
 
-    # 금액 비중(weights) 기준 실제 평균매입단가(조화평균)
     avg_price = 1.0 / ((w1 / p1) + (w2 / p2) + (w3 / p3))
     stop_loss = avg_price * 0.90
     target_1st = max(ma20, close_price * 1.02)
@@ -163,25 +164,19 @@ def evaluate_kospi_tiers(code: str, name: str, df: pd.DataFrame) -> dict | None:
     if len(df) < 35:
         return None
 
-    # 거래대금(추정): 종가 * 거래량
     df["Amount"] = df["Close"] * df["Volume"]
-
-    # 20일 이동평균 · 볼린저밴드(20, 2.0) · 20일 이격도
     df["MA20"] = df["Close"].rolling(20).mean()
     df["STD20"] = df["Close"].rolling(20).std()
     df["BB_Lower"] = df["MA20"] - 2.0 * df["STD20"]
     df["Disp20"] = (df["Close"] / df["MA20"]) * 100.0
     df["Ret1D"] = df["Close"].pct_change() * 100.0
 
-    # 20일 변동성 구분 (일간 수익률 표준편차 3.0% 이상 = 고변동)
     vol20 = float(df["Ret1D"].tail(20).std())
     is_high_vol = vol20 >= HIGH_VOL_STD_THRESHOLD
 
-    # 엔벨로프 하단선 (일반 15% / 고변동 20%)
     strict_pct = 0.20 if is_high_vol else 0.15
     df["Env_Strict"] = df["MA20"] * (1.0 - strict_pct)
 
-    # MACD(12, 26, 9) 히스토그램
     ema12 = df["Close"].ewm(span=12, adjust=False).mean()
     ema26 = df["Close"].ewm(span=26, adjust=False).mean()
     macd = ema12 - ema26
@@ -195,7 +190,6 @@ def evaluate_kospi_tiers(code: str, name: str, df: pd.DataFrame) -> dict | None:
     if pd.isna(cur["MA20"]) or pd.isna(cur["BB_Lower"]) or cur["Close"] <= 0:
         return None
 
-    # 유동성 필터: 당일 또는 20일 평균 거래대금 중 최소 기준 충족 확인
     cur_amt_eok = float(cur["Amount"]) / 1e8
     avg20_amt_eok = float(df["Amount"].tail(20).mean()) / 1e8
     if max(cur_amt_eok, avg20_amt_eok) < MIN_AMOUNT_EOK or cur["Volume"] <= 0:
@@ -212,7 +206,7 @@ def evaluate_kospi_tiers(code: str, name: str, df: pd.DataFrame) -> dict | None:
         or (body / candle_range <= 0.20 and cur["Close"] >= prev["Close"] * 0.99)
     )
 
-    # [Tier 1] 기존 엄격 기준: BB + 엔벨로프(15/20%) 동시 이탈·재진입 + 반전 확인
+    # [Tier 1] 기존 엄격 기준: BB + 엔벨로프(15/20%) 동시 이탈·재진입
     both_break_recent = (
         (recent3["Low"] <= recent3["BB_Lower"]) & (recent3["Low"] <= recent3["Env_Strict"])
     ).any()
@@ -249,7 +243,6 @@ def evaluate_kospi_tiers(code: str, name: str, df: pd.DataFrame) -> dict | None:
     if tier is None:
         return None
 
-    # 경고 플래그: 최근 5거래일 내 일봉 -10% 이하 급락 또는 6개월 신저가 갱신
     shock_drop_5d = bool((df["Ret1D"].tail(5) <= -10.0).any())
     low_6m = float(df["Low"].min())
     is_new_low = bool(float(cur["Low"]) <= low_6m * 1.005)
@@ -296,7 +289,7 @@ def evaluate_kospi_tiers(code: str, name: str, df: pd.DataFrame) -> dict | None:
 
 
 # ==============================================================================
-# 6. 이메일 리포트 포맷팅 및 발송
+# 6. 이메일 리포트 포맷팅 및 발송 (시크릿 변수명 자동 호환)
 # ==============================================================================
 def format_report_text(scanned_cnt: int, t1: pd.DataFrame, t2: pd.DataFrame, t3: pd.DataFrame) -> str:
     lines = [
@@ -347,7 +340,7 @@ def format_report_text(scanned_cnt: int, t1: pd.DataFrame, t2: pd.DataFrame, t3:
             )
     lines.append("")
 
-    # Tier 3 (대형주 우선 상위 5개)
+    # Tier 3
     t3_large = t3[t3["Is_Large"]]
     t3_show = (t3_large if not t3_large.empty else t3).head(TIER3_TOP_N)
     lines.append(
@@ -371,15 +364,30 @@ def format_report_text(scanned_cnt: int, t1: pd.DataFrame, t2: pd.DataFrame, t3:
     return "\n".join(lines)
 
 
+def _get_first_env(keys: tuple[str, ...]) -> str:
+    for key in keys:
+        val = os.environ.get(key, "").strip()
+        if val:
+            return val
+    return ""
+
+
 def send_email(subject: str, body_text: str, csv_path: str | None = None) -> None:
-    email_addr = os.environ.get("EMAIL_ADDRESS", "").strip()
-    email_pass = os.environ.get("EMAIL_PASSWORD", "").strip()
-    recipient = os.environ.get("RECIPIENT_EMAIL", email_addr).strip() or email_addr
+    email_addr = _get_first_env(
+        ("EMAIL_ADDRESS", "GMAIL_USER", "SENDER_EMAIL", "EMAIL_USER", "EMAIL_SENDER")
+    )
+    email_pass = _get_first_env(
+        ("EMAIL_PASSWORD", "GMAIL_PASS", "GMAIL_APP_PASSWORD", "EMAIL_PASS")
+    )
+    recipient = _get_first_env(
+        ("RECIPIENT_EMAIL", "TO_EMAIL", "EMAIL_RECEIVER")
+    ) or email_addr
 
     if not email_addr or not email_pass:
-        print("[WARN] EMAIL_ADDRESS 또는 EMAIL_PASSWORD 환경변수가 없어 메일 발송을 생략합니다.")
-        print(body_text)
-        return
+        raise RuntimeError(
+            "이메일 발송 시크릿이 비어 있습니다. "
+            "GitHub Secrets에 EMAIL_ADDRESS / EMAIL_PASSWORD (또는 GMAIL_USER / GMAIL_PASS)를 확인하세요."
+        )
 
     msg = MIMEMultipart()
     msg["From"] = email_addr
@@ -427,7 +435,6 @@ def main() -> None:
     ]
     res_df = pd.DataFrame(results, columns=columns)
 
-    # 정렬 우선순위: 대형주(100억↑) -> 악재경고 없음 -> 이격도 깊은 순
     sort_cols = ["Is_Large", "Shock_Warn", "Disp20"]
     sort_asc = [False, True, True]
 
