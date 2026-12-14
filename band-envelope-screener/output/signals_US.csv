@@ -1,13 +1,14 @@
 ﻿Date,Market,Ticker,Name,Sector,Stage,Close,Change(%),MA20,BB_Lower,Env_Lower,Env_Pct(%),Disp20_Ref,MACD_Shrinking,Candle_OK,Avg_Value_Eok
-2026-12-14,US,NOW,ServiceNow,Information Technology,2순위: 동시이탈 후 재진입(MACD/캔들 대기),77.2,2.18,87.88,76.61,74.7,15,87.85,False,True,15.9
-2026-12-14,US,LYB,LyondellBasell,Materials,관찰: BB+엔벨로프 동시 이탈 진행 중,46.73,-1.43,54.91,47.87,49.42,10,85.1,False,False,2.8
-2026-12-14,US,PFG,Principal Financial Group,Financials,관찰: BB+엔벨로프 동시 이탈 진행 중,90.76,1.25,106.12,94.14,95.51,10,85.53,False,True,1.5
-2026-12-14,US,HAL,Halliburton,Energy,관찰: BB+엔벨로프 동시 이탈 진행 중,26.93,-3.18,31.1,28.27,27.99,10,86.61,False,False,2.9
-2026-12-14,US,FIS,Fidelity National Information Services,Financials,관찰: BB+엔벨로프 동시 이탈 진행 중,22.8,-0.5,26.12,22.94,23.51,10,87.27,False,False,2.4
-2026-12-14,US,DOW,Dow Inc.,Materials,관찰: BB+엔벨로프 동시 이탈 진행 중,25.38,-0.92,28.9,25.9,26.01,10,87.79,False,False,2.3
+2026-12-14,US,NOW,ServiceNow,Information Technology,2순위: 동시이탈 후 재진입(MACD/캔들 대기),77.99,3.23,87.92,76.79,74.73,15,88.71,False,True,16.4
+2026-12-14,US,LYB,LyondellBasell,Materials,관찰: BB+엔벨로프 동시 이탈 진행 중,46.69,-1.52,54.91,47.85,49.42,10,85.03,False,False,2.9
+2026-12-14,US,HAL,Halliburton,Energy,관찰: BB+엔벨로프 동시 이탈 진행 중,26.79,-3.7,31.09,28.22,27.98,10,86.16,False,False,3.0
 2026-12-14,US,APA,APA Corporation,Energy,관찰: BB+엔벨로프 동시 이탈 진행 중,39.61,-0.93,45.0,40.81,40.5,10,88.03,False,False,2.3
-2026-12-14,US,HBAN,Huntington Bancshares,Financials,관찰: BB+엔벨로프 동시 이탈 진행 중,12.85,1.7,14.41,12.96,12.97,10,89.2,False,True,3.6
-2026-12-14,US,JKHY,Jack Henry & Associates,Financials,관찰: BB+엔벨로프 동시 이탈 진행 중,153.08,-0.25,171.08,154.63,153.97,10,89.48,False,True,1.6
-2026-12-14,US,MET,MetLife,Financials,관찰: BB+엔벨로프 동시 이탈 진행 중,87.9,-0.92,98.11,90.23,88.3,10,89.59,False,False,3.6
-2026-12-14,US,AFL,Aflac,Financials,관찰: BB+엔벨로프 동시 이탈 진행 중,111.27,-4.92,124.02,116.41,111.62,10,89.72,False,False,2.4
-2026-12-14,US,TFC,Truist Financial,Financials,관찰: BB+엔벨로프 동시 이탈 진행 중,41.58,-1.36,46.29,42.11,41.66,10,89.81,False,False,3.5
+2026-12-14,US,DOW,Dow Inc.,Materials,관찰: BB+엔벨로프 동시 이탈 진행 중,25.48,-0.51,28.91,25.93,26.02,10,88.14,False,False,2.3
+2026-12-14,US,PFG,Principal Financial Group,Financials,관찰: BB+엔벨로프 동시 이탈 진행 중,94.12,5.0,106.29,95.11,95.66,10,88.55,False,True,1.7
+2026-12-14,US,TFC,Truist Financial,Financials,관찰: BB+엔벨로프 동시 이탈 진행 중,41.16,-2.35,46.27,42.0,41.64,10,88.96,False,False,3.6
+2026-12-14,US,HBAN,Huntington Bancshares,Financials,관찰: BB+엔벨로프 동시 이탈 진행 중,12.83,1.5,14.41,12.96,12.97,10,89.03,False,False,3.8
+2026-12-14,US,SLB,Schlumberger,Energy,관찰: BB+엔벨로프 동시 이탈 진행 중,42.68,-3.24,47.66,43.94,42.9,10,89.54,False,False,4.8
+2026-12-14,US,JKHY,Jack Henry & Associates,Financials,관찰: BB+엔벨로프 동시 이탈 진행 중,153.24,-0.14,171.09,154.67,153.98,10,89.57,False,True,1.6
+2026-12-14,US,MET,MetLife,Financials,관찰: BB+엔벨로프 동시 이탈 진행 중,88.03,-0.78,98.12,90.27,88.31,10,89.72,False,False,3.7
+2026-12-14,US,CFG,Citizens Financial Group,Financials,관찰: BB+엔벨로프 동시 이탈 진행 중,53.77,-1.79,59.91,54.45,53.91,10,89.76,False,False,2.6
+2026-12-14,US,RF,Regions Financial Corporation,Financials,관찰: BB+엔벨로프 동시 이탈 진행 중,23.93,-1.93,26.62,24.37,23.96,10,89.89,False,False,3.3
