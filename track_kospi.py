@@ -31,7 +31,19 @@ TIER2_TOP_N = 10               # 메일 본문 Tier 2 최대 노출 개수
 TIER3_TOP_N = 10               # 메일 본문 Tier 3 최대 노출 개수 (대형주 우선)
 CHUNK_SIZE = 100               # yfinance 배치 다운로드 단위
 
-EXCLUDE_KEYWORDS = ("스팩", "리츠", "인프라", "선박투자", "부동산투자", "ETN", "ETF")
+# ETF / ETN / 스팩 / 리츠 등 비보통주 제외 필터
+ETF_PREFIX_RE = re.compile(
+    r"^(?:KODEX|TIGER|KBSTAR|ARIRANG|KOSEF|TIMEFOLIO|KoAct)\b|"
+    r"^(?:RISE|ACE|SOL|PLUS|HANARO|KIWOOM|1Q|WON|TREX|FOCUS|SMART|HEROES|"
+    r"UNICORN|VITA|KTOP|MIGHTY|POWER|BNK|HK|QV|TRUE|N2|마이티|에셋플러스|마이다스)\s",
+    re.IGNORECASE,
+)
+EXCLUDE_KEYWORDS = (
+    "스팩", "리츠", "인프라", "선박투자", "부동산투자",
+    "ETN", "ETF", "레버리지", "인버스", "선물(", "액티브",
+    "국고채", "회사채", "미국채", "통안채", "CD금리", "KOFR", "머니마켓", "커버드콜",
+)
+EXCLUDE_KW_RE = re.compile("|".join(re.escape(k) for k in EXCLUDE_KEYWORDS), re.IGNORECASE)
 
 COMMON_HEADERS = {
     "User-Agent": (
@@ -44,11 +56,12 @@ COMMON_HEADERS = {
 
 
 # ==============================================================================
-# 2. 코스피 보통주 유니버스 수집 (해외 IP 안전 4단계 폴백)
+# 2. 코스피 순수 보통주 유니버스 수집 (ETF/ETN 차단 + 4단계 폴백)
 # ==============================================================================
 def _fetch_from_naver_mobile_api() -> pd.DataFrame:
     rows = []
     seen = set()
+    fetched_cnt = 0
     headers = {**COMMON_HEADERS, "Referer": "https://m.stock.naver.com/"}
 
     for page in range(1, 60):
@@ -60,17 +73,21 @@ def _fetch_from_naver_mobile_api() -> pd.DataFrame:
         if not stocks:
             break
 
-        added = 0
+        fetched_cnt += len(stocks)
         for item in stocks:
+            # 네이버 API 종목 구분 필터: ETF/ETN 제외하고 일반 주식(stock)만 채택
+            stock_end_type = str(item.get("stockEndType", "")).strip().lower()
+            if stock_end_type and stock_end_type != "stock":
+                continue
+
             code = str(item.get("itemCode", "")).strip()
             name = str(item.get("stockName", "")).strip()
             if code and name and code not in seen:
                 seen.add(code)
                 rows.append({"Code": code, "Name": name})
-                added += 1
 
         total_cnt = int(data.get("totalCount") or 0)
-        if added == 0 or (total_cnt > 0 and len(seen) >= total_cnt):
+        if len(stocks) < 100 or (total_cnt > 0 and fetched_cnt >= total_cnt):
             break
         time.sleep(0.1)
 
@@ -113,7 +130,7 @@ def fetch_kospi_universe() -> pd.DataFrame:
     df = pd.DataFrame()
     source_used = ""
 
-    # 1차 시도: 네이버 증권 모바일 JSON API (GitHub Actions 해외 IP 가장 안정적)
+    # 1차 시도: 네이버 증권 모바일 JSON API
     try:
         df = _fetch_from_naver_mobile_api()
         if not df.empty:
@@ -130,7 +147,7 @@ def fetch_kospi_universe() -> pd.DataFrame:
         except Exception as e:
             print(f"[WARN] 네이버 PC 웹 조회 실패: {e}")
 
-    # 3차 폴백: FinanceDataReader (KOSPI -> KRX 순차 시도)
+    # 3차 폴백: FinanceDataReader (KOSPI -> KRX)
     if df.empty:
         for market in ("KOSPI", "KRX"):
             try:
@@ -171,9 +188,15 @@ def fetch_kospi_universe() -> pd.DataFrame:
     df["Name"] = df["Name"].astype(str).str.strip()
 
     is_common = df["Code"].str.fullmatch(r"\d{5}0")
-    is_not_excluded = ~df["Name"].str.contains("|".join(EXCLUDE_KEYWORDS), case=False, na=False)
-    df = df[is_common & is_not_excluded].drop_duplicates(subset=["Code"]).reset_index(drop=True)
-    print(f"[INFO] 종목 리스트 수집 성공 ({source_used}): 보통주 {len(df)}개")
+    is_not_etf_prefix = ~df["Name"].str.contains(ETF_PREFIX_RE, na=False)
+    is_not_excluded_kw = ~df["Name"].str.contains(EXCLUDE_KW_RE, na=False)
+
+    df = (
+        df[is_common & is_not_etf_prefix & is_not_excluded_kw]
+        .drop_duplicates(subset=["Code"])
+        .reset_index(drop=True)
+    )
+    print(f"[INFO] 종목 리스트 수집 성공 ({source_used}): 순수 보통주 {len(df)}개")
     return df
 
 
@@ -252,7 +275,7 @@ def calc_trade_plan(close_price: float, ma20: float, weights: tuple[float, float
 
 
 # ==============================================================================
-# 5. Tier 1 · 2 · 3 계층형 평가 로직 (사각지대 보완 + 긴 윗꼬리 차단)
+# 5. Tier 1 · 2 · 3 계층형 평가 로직 (Tier 2 하한선 제거 + 긴 윗꼬리 차단)
 # ==============================================================================
 def evaluate_kospi_tiers(code: str, name: str, df: pd.DataFrame) -> dict | None:
     if df is None or len(df) < 35:
@@ -330,15 +353,13 @@ def evaluate_kospi_tiers(code: str, name: str, df: pd.DataFrame) -> dict | None:
     both_break_now = bool((close_p <= float(cur["BB_Lower"])) and (close_p <= float(cur["Env_Strict"])))
     reentry_strict = bool(both_break_recent and (close_p > float(cur["Env_Strict"])))
 
-    # [Tier 2] 실전 관찰군: 코스피 변동성 맞춤 이격도 + BB 하단 반전
+    # [Tier 2] 실전 관찰군 (하한선 제거): 변동성별 이격도 상한 이하 + MACD축소 + 멈춤캔들
     disp_upper = 92.0 if is_high_vol else 95.0
-    disp_lower = 85.0 if is_high_vol else 88.0
-    in_watch_disp = disp_lower <= float(cur["Disp20"]) <= disp_upper
+    in_watch_disp = float(cur["Disp20"]) <= disp_upper
     bb_touch_recent = bool((df.iloc[-4:]["Low"] <= df.iloc[-4:]["BB_Lower"]).any())
     bb_reentry_or_near = bool(bb_touch_recent and (close_p >= float(cur["BB_Lower"]) * 0.995))
 
-    # [Tier 3] 하락 진행 대기군 (사각지대 보완):
-    # 이격도 92.5% 이하(BB 미이탈 포함) OR (이격도 94.0% 이하 + BB 하단 이탈)
+    # [Tier 3] 하락 진행 대기군: 이격도 92.5% 이하(BB 미이탈 포함) OR (이격도 94.0% 이하 + BB 하단 이탈)
     below_bb = close_p < float(cur["BB_Lower"])
     in_falling_wait = (float(cur["Disp20"]) <= 92.5) or (
         (float(cur["Disp20"]) <= 94.0) and below_bb
@@ -352,15 +373,10 @@ def evaluate_kospi_tiers(code: str, name: str, df: pd.DataFrame) -> dict | None:
         tier = "Tier1_정식"
         weights = (0.50, 0.25, 0.25)
         status_note = "동시이탈 후 재진입" if reentry_strict else "동시이탈 중 반전시그널"
-    elif (
-        (in_watch_disp or bb_reentry_or_near)
-        and (float(cur["Disp20"]) <= disp_upper)
-        and macd_shrinking
-        and stop_candle
-    ):
+    elif in_watch_disp and macd_shrinking and stop_candle:
         tier = "Tier2_실전관찰"
         weights = (0.30, 0.35, 0.35)
-        status_note = "BB하단 반전+이격도 관찰"
+        status_note = "BB하단 반전+이격도 관찰" if bb_reentry_or_near else "과매도 이격 반전 관찰"
     elif in_falling_wait:
         tier = "Tier3_하락대기"
         weights = (0.30, 0.35, 0.35)
@@ -424,7 +440,7 @@ def evaluate_kospi_tiers(code: str, name: str, df: pd.DataFrame) -> dict | None:
 def format_report_text(scanned_cnt: int, t1: pd.DataFrame, t2: pd.DataFrame, t3: pd.DataFrame) -> str:
     lines = [
         f"=== [코스피 이격도 · BB+엔벨로프 통합 스캔] {TODAY_STR} ({TIME_STR}) ===",
-        f"스캔 대상: 코스피 보통주 {scanned_cnt}개 (거래대금 10억 이상)",
+        f"스캔 대상: 코스피 순수 보통주 {scanned_cnt}개 (ETF/ETN 제외 · 거래대금 10억 이상)",
         f"요약: Tier 1 정식 {len(t1)}건 | Tier 2 실전관찰 {len(t2)}건 | Tier 3 하락대기 {len(t3)}건",
         "",
     ]
@@ -452,7 +468,7 @@ def format_report_text(scanned_cnt: int, t1: pd.DataFrame, t2: pd.DataFrame, t3:
     # Tier 2
     t2_show = t2.head(TIER2_TOP_N)
     lines.append(
-        f"[Tier 2] 실전 관찰군 (이격도 일반88~95%/고변동85~92% + BB하단 + MACD축소 + 멈춤캔들): "
+        f"[Tier 2] 실전 관찰군 (이격도 일반95%↓/고변동92%↓ + MACD축소 + 멈춤캔들): "
         f"총 {len(t2)}건 (상위 {len(t2_show)}건 표시)"
     )
     if t2_show.empty:
@@ -467,7 +483,7 @@ def format_report_text(scanned_cnt: int, t1: pd.DataFrame, t2: pd.DataFrame, t3:
                 f"이격:{r.Disp20:.2f}% | 여력:+{r.Upside_MA20_Pct:.1f}% | 거래량비:{r.Vol_Ratio:.2f}x | 대금:{r.Amt_Eok:.0f}억{warn}"
             )
             lines.append(
-                f"     분할(30:35:35): {r.Buy1:,} / {r.Buy2:,} / {r.Buy3:,} | "
+                f"     상태: {r.Status} | 분할(30:35:35): {r.Buy1:,} / {r.Buy2:,} / {r.Buy3:,} | "
                 f"1차익절(20일선): {r.Target_1st:,} | 전량손절(-10%): {r.Stop_Loss:,}"
             )
     lines.append("")
@@ -550,7 +566,7 @@ def send_email(subject: str, body_text: str, csv_path: str | None = None) -> Non
 def main() -> None:
     print(f"[INFO] 코스피 계층형 스크리너 시작 ({TODAY_STR} {TIME_STR})")
     universe = fetch_kospi_universe()
-    print(f"[INFO] 스캔 대상 코스피 보통주: {len(universe)}개")
+    print(f"[INFO] 스캔 대상 코스피 순수 보통주: {len(universe)}개")
 
     ohlcv_map = download_ohlcv_batch(universe["Code"].tolist(), period="6mo")
     print(f"[INFO] 시세 수집 완료: {len(ohlcv_map)}개")
