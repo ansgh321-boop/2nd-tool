@@ -1,0 +1,49 @@
+name: Qullamaggie Pre-Market EP Scanner
+
+on:
+  schedule:
+    # 월~금 개장 15분 전 자동 실행 (서머타임 22:15 KST / 동절기 23:15 KST)
+    # 파이썬 코드 내부의 DST 가드가 실제 09:15 ET 슬롯 1회만 실행되도록 자동 판별
+    - cron: '15 13 * * 1-5'
+    - cron: '15 14 * * 1-5'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  scan-premarket-ep:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          pip install --upgrade pip
+          pip install yfinance pandas numpy requests lxml tabulate
+
+      - name: Run Pre-Market EP Scanner
+        env:
+          EMAIL_ADDRESS: ${{ secrets.EMAIL_ADDRESS }}
+          EMAIL_PASSWORD: ${{ secrets.EMAIL_PASSWORD }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+        run: python ep_premarket_screener.py
+
+      - name: Commit and push EP CSV
+        run: |
+          git config --local user.name "github-actions[bot]"
+          git config --local user.email "github-actions[bot]@users.noreply.github.com"
+          git add output/ep_candidates.csv
+          if ! git diff --staged --quiet; then
+            git commit -m "Update Pre-Market EP candidates"
+            git pull --rebase origin main
+            git push origin main
+          else
+            echo "변경 사항 없음"
+          fi
