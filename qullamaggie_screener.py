@@ -8,7 +8,9 @@ import requests
 import pandas as pd
 import numpy as np
 import yfinance as yf
+import xml.etree.ElementTree as ET
 from io import StringIO
+from urllib.parse import quote_plus
 from email import encoders
 from email.mime.base import MIMEBase
 from email.mime.text import MIMEText
@@ -19,10 +21,11 @@ from email.mime.multipart import MIMEMultipart
 # ==========================================
 MIN_PRICE = 10.0                  # 최소 주가 ($10 이상)
 MIN_DOLLAR_VOL = 20_000_000       # 최소 일평균 거래대금 ($2,000만 이상)
-R2K_GROWTH_TOP_N = 500            # 러셀 2000 성장주(IWO) 비중 상위 스캔 개수
+SMALL_MID_CAP_TOP_N = 500         # 러셀 2000 / 중소형 성장주 추가 스캔 개수
 
 # 선행 급등 & 박스권 조건 (쿨라메기 핵심 규칙)
 MIN_PRIOR_MOVE_PCT = 30.0         # 최근 3개월(65일) 저점 대비 선행 급등 최소 폭 (+30% 이상)
+MIN_BOX_RANGE_PCT = 1.2           # M&A 고정주(박스폭 1.2% 미만) 원천 제외 하한
 MAX_BOX_RANGE_PCT = 15.0          # 최근 10일 횡보 박스권 최대 폭 (%)
 MAX_VOL_RATIO_PCT = 90.0          # 50일 평균 대비 최근 5일 거래량 감소 기준 (%)
 MIN_PIVOT_GAP_PCT = -7.0          # 10일 피벗 대비 최소 근접도 (%)
@@ -30,13 +33,14 @@ MIN_PIVOT_GAP_PCT = -7.0          # 10일 피벗 대비 최소 근접도 (%)
 # 시장 신호등 연동 자동 모드 (🟢 상승장 vs 🔴 조정장)
 GREEN_MIN_ADR_PCT = 3.0           # 🟢 초록불 시 최소 ADR (%) — 고탄력 성장주 집중
 RED_MIN_ADR_PCT = 1.5             # 🔴 빨간불 시 최소 ADR (%) — M&A·초저변동 제외 관찰용
+MA_BASE_ADR_FLOOR = 1.5           # 섹터 집계 전 M&A·초저변동 종목 원천 제외 기준 (%)
 FORCE_GREEN_PRESET = False        # True 설정 시 빨간불이어도 초록불 기준(ADR 3.0%↑) 사전 테스트
 
-# 방어 섹터 자동 제외 설정 (필수소비재도 빼려면 "Consumer Staples" 추가)
+# 방어 섹터 자동 제외 (헬스케어 · 유틸리티 · 필수소비재)
 EXCLUDE_DEFENSIVE_SECTORS = True
-DEFENSIVE_SECTORS = {"Health Care", "Utilities"}
+DEFENSIVE_SECTORS = {"Health Care", "Utilities", "Consumer Staples"}
 
-CHUNK_SIZE = 150                  # yfinance 분할 다운로드 단위 (API 차단 방지)
+CHUNK_SIZE = 150                  # yfinance 분할 다운로드 단위
 TOP_N_CANDIDATES = 20             # 최종 출력·이메일 종목 수
 
 SECTOR_KR_MAP = {
@@ -58,7 +62,7 @@ def normalize_sector(raw_sector):
     if raw_sector is None or pd.isna(raw_sector):
         return "Other"
     s = str(raw_sector).strip()
-    if not s or s.lower() in {"nan", "none", "unknown", "-"}:
+    if not s or s.lower() in {"nan", "none", "unknown", "-", "n/a"}:
         return "Other"
 
     low = s.lower()
@@ -66,21 +70,21 @@ def normalize_sector(raw_sector):
         return "Health Care"
     if "utilit" in low:
         return "Utilities"
-    if "tech" in low:
+    if any(k in low for k in ("tech", "software", "semiconductor")):
         return "Information Technology"
-    if any(k in low for k in ("comm", "telecom")):
+    if any(k in low for k in ("comm", "telecom", "media")):
         return "Communication Services"
-    if any(k in low for k in ("discretionary", "cyclical")):
+    if any(k in low for k in ("discretionary", "cyclical", "retail")):
         return "Consumer Discretionary"
-    if any(k in low for k in ("staple", "consumer defensive")):
+    if any(k in low for k in ("staple", "consumer defensive", "non-durable", "food")):
         return "Consumer Staples"
-    if "financ" in low:
+    if any(k in low for k in ("financ", "bank", "insur")):
         return "Financials"
-    if "industr" in low:
+    if any(k in low for k in ("industr", "capital goods", "aerospace", "defense", "transport")):
         return "Industrials"
     if "energy" in low:
         return "Energy"
-    if "material" in low:
+    if any(k in low for k in ("material", "basic ind", "chemical", "metal")):
         return "Materials"
     if "real estate" in low:
         return "Real Estate"
@@ -89,9 +93,6 @@ def normalize_sector(raw_sector):
 def sector_kr(norm_sector):
     return SECTOR_KR_MAP.get(norm_sector, norm_sector)
 
-# ==========================================
-# 1. 유니버스 수집 (S&P 500 + NASDAQ 100 + Russell 2000 Growth)
-# ==========================================
 def clean_ticker(raw_symbol):
     if not isinstance(raw_symbol, str):
         return None
@@ -100,24 +101,30 @@ def clean_ticker(raw_symbol):
         return sym
     return None
 
+# ==========================================
+# 1. 유니버스 수집 (대형주 + 러셀2000 3단계 우회 수집)
+# ==========================================
 def fetch_ishares_holdings(url, top_n=500):
     headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+        "Accept": "text/csv,application/csv,text/plain,*/*",
+        "Accept-Language": "en-US,en;q=0.9",
+        "Referer": "https://www.ishares.com/us/products/239709/ishares-russell-2000-growth-etf",
     }
-    res = requests.get(url, headers=headers, timeout=25)
+    res = requests.get(url, headers=headers, timeout=20)
     res.raise_for_status()
 
     text = res.content.decode("utf-8-sig", errors="ignore")
     lines = text.splitlines()
 
     header_idx = None
-    for idx, line in enumerate(lines[:30]):
+    for idx, line in enumerate(lines[:35]):
         if "Ticker" in line and "Asset Class" in line:
             header_idx = idx
             break
 
     if header_idx is None:
-        raise ValueError("iShares CSV 헤더를 찾을 수 없습니다.")
+        raise ValueError("iShares CSV 헤더 없음(봇 차단 또는 형식 변경)")
 
     df = pd.read_csv(StringIO("\n".join(lines[header_idx:])))
     ticker_col = next((c for c in df.columns if "Ticker" in c), None)
@@ -126,7 +133,7 @@ def fetch_ishares_holdings(url, top_n=500):
     sector_col = next((c for c in df.columns if "Sector" in c), None)
 
     if not ticker_col or not asset_col:
-        raise ValueError("필수 컬럼(Ticker/Asset Class) 누락")
+        raise ValueError("필수 컬럼 누락")
 
     df = df[df[asset_col].astype(str).str.strip().str.lower() == "equity"].copy()
     if weight_col:
@@ -141,11 +148,79 @@ def fetch_ishares_holdings(url, top_n=500):
         sym = clean_ticker(str(row[ticker_col]))
         if not sym or sym in results:
             continue
-        raw_sec = row[sector_col] if sector_col else None
-        results[sym] = normalize_sector(raw_sec)
+        results[sym] = normalize_sector(row[sector_col] if sector_col else None)
         if len(results) >= top_n:
             break
+    return results
 
+def fetch_nasdaq_small_mid_cap(top_n=500):
+    """2단계 우회: Nasdaq 공식 스크리너 API에서 시총 $5억~$150억 미 중소형주 추출"""
+    url = "https://api.nasdaq.com/api/screener/stocks?tableonly=true&limit=6000&download=true"
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        "Accept": "application/json, text/plain, */*",
+        "Accept-Language": "en-US,en;q=0.9",
+        "Origin": "https://www.nasdaq.com",
+        "Referer": "https://www.nasdaq.com/market-activity/stocks/screener",
+    }
+    res = requests.get(url, headers=headers, timeout=25)
+    res.raise_for_status()
+    rows = res.json().get("data", {}).get("rows", [])
+    if not rows:
+        raise ValueError("Nasdaq API 응답 행 없음")
+
+    parsed = []
+    for r in rows:
+        sym = clean_ticker(str(r.get("symbol", "")))
+        if not sym:
+            continue
+        mcap_str = str(r.get("marketCap", "")).replace(",", "").strip()
+        price_str = str(r.get("lastsale", "")).replace("$", "").replace(",", "").strip()
+        try:
+            mcap = float(mcap_str)
+            price = float(price_str)
+        except ValueError:
+            continue
+        # 러셀 2000 핵심 시총 구간 ($5억 ~ $150억) & $10 이상
+        if 500_000_000 <= mcap <= 15_000_000_000 and price >= MIN_PRICE:
+            parsed.append((mcap, sym, normalize_sector(r.get("sector"))))
+
+    parsed.sort(key=lambda x: x[0], reverse=True)
+    results = {}
+    for _, sym, sec in parsed:
+        if sym not in results:
+            results[sym] = sec
+        if len(results) >= top_n:
+            break
+    if len(results) < 100:
+        raise ValueError(f"Nasdaq API 추출 부족({len(results)}개)")
+    return results
+
+def fetch_wiki_sp400_sp600(top_n=600):
+    """3단계 최종 보장 우회: Wikipedia S&P MidCap 400 + SmallCap 600 (GitHub Actions 100% 통과)"""
+    headers = {"User-Agent": "Mozilla/5.0"}
+    urls = [
+        ("https://en.wikipedia.org/wiki/List_of_S%26P_400_companies", "SP400"),
+        ("https://en.wikipedia.org/wiki/List_of_S%26P_600_companies", "SP600"),
+    ]
+    results = {}
+    for url, _ in urls:
+        try:
+            res = requests.get(url, headers=headers, timeout=15)
+            res.raise_for_status()
+            df = pd.read_html(StringIO(res.text))[0]
+            sym_col = next((c for c in df.columns if "Symbol" in str(c) or "Ticker" in str(c)), None)
+            sec_col = next((c for c in df.columns if "Sector" in str(c)), None)
+            if not sym_col:
+                continue
+            for _, row in df.iterrows():
+                sym = clean_ticker(str(row[sym_col]))
+                if sym and sym not in results:
+                    results[sym] = normalize_sector(row[sec_col] if sec_col else None)
+                if len(results) >= top_n:
+                    break
+        except Exception as e:
+            print(f"Wikipedia 중소형 수집 일부 실패({url}): {e}")
     return results
 
 def get_us_universe():
@@ -161,8 +236,7 @@ def get_us_universe():
         for _, row in df_sp.iterrows():
             sym = clean_ticker(str(row["Symbol"]))
             if sym:
-                sec = normalize_sector(row.get("GICS Sector"))
-                meta_map[sym] = {"universe": "SP500/NDX", "sector": sec}
+                meta_map[sym] = {"universe": "SP500/NDX", "sector": normalize_sector(row.get("GICS Sector"))}
                 sp_cnt += 1
     except Exception as e:
         print(f"S&P 500 수집 실패: {e}")
@@ -180,33 +254,47 @@ def get_us_universe():
                 for _, row in t.iterrows():
                     sym = clean_ticker(str(row[col]))
                     if sym and sym not in meta_map:
-                        sec = normalize_sector(row[sec_col] if sec_col else None)
-                        meta_map[sym] = {"universe": "SP500/NDX", "sector": sec}
+                        meta_map[sym] = {"universe": "SP500/NDX", "sector": normalize_sector(row[sec_col] if sec_col else None)}
                         ndx_cnt += 1
                 break
     except Exception as e:
         print(f"NASDAQ 100 수집 실패: {e}")
 
-    # 3) Russell 2000 Growth (iShares IWO 비중 상위 -> 실패 시 IWM 자동 폴백)
-    r2k_cnt = 0
-    r2k_source = "IWO(러셀2000 성장주)"
+    # 3) 러셀 2000 / 중소형 성장주 3단계 우회 수집
+    r2k_dict = {}
+    r2k_source = "수집 실패"
+    r2k_tag = "R2K_Growth"
+
     iwo_url = "https://www.ishares.com/us/products/239709/ishares-russell-2000-growth-etf/1467271812596.ajax?fileType=csv&fileName=IWO_holdings&dataType=fund"
     iwm_url = "https://www.ishares.com/us/products/239710/ishares-russell-2000-etf/1467271812596.ajax?fileType=csv&fileName=IWM_holdings&dataType=fund"
 
-    r2k_dict = {}
+    # Step 3-1: iShares IWO -> IWM
     try:
-        r2k_dict = fetch_ishares_holdings(iwo_url, top_n=R2K_GROWTH_TOP_N)
-    except Exception as e:
-        print(f"IWO 수집 실패({e}) -> IWM으로 폴백 시도...")
+        r2k_dict = fetch_ishares_holdings(iwo_url, top_n=SMALL_MID_CAP_TOP_N)
+        r2k_source = "IWO(러셀2000 성장주)"
+    except Exception as e1:
+        print(f"  [우회1] IWO 실패({e1}) -> IWM 시도")
         try:
-            r2k_dict = fetch_ishares_holdings(iwm_url, top_n=R2K_GROWTH_TOP_N)
-            r2k_source = "IWM(러셀2000 폴백)"
+            r2k_dict = fetch_ishares_holdings(iwm_url, top_n=SMALL_MID_CAP_TOP_N)
+            r2k_source = "IWM(러셀2000)"
         except Exception as e2:
-            print(f"IWM 폴백도 실패: {e2}")
+            print(f"  [우회2] IWM 실패({e2}) -> Nasdaq 스크리너 API 시도")
+            # Step 3-2: Nasdaq API
+            try:
+                r2k_dict = fetch_nasdaq_small_mid_cap(top_n=SMALL_MID_CAP_TOP_N)
+                r2k_source = "Nasdaq API(중소형 $5억~$150억)"
+                r2k_tag = "MidSmall_API"
+            except Exception as e3:
+                print(f"  [우회3] Nasdaq API 실패({e3}) -> Wikipedia S&P 400+600 우회")
+                # Step 3-3: Wikipedia S&P 400 + 600
+                r2k_dict = fetch_wiki_sp400_sp600(top_n=SMALL_MID_CAP_TOP_N + 150)
+                r2k_source = "S&P 400+600(중소형 우회)"
+                r2k_tag = "SP400/600"
 
+    r2k_cnt = 0
     for sym, sec in r2k_dict.items():
         if sym not in meta_map:
-            meta_map[sym] = {"universe": "R2K_Growth", "sector": sec}
+            meta_map[sym] = {"universe": r2k_tag, "sector": sec}
             r2k_cnt += 1
 
     stats = {
@@ -226,7 +314,7 @@ def check_market_signal():
     if isinstance(qqq.columns, pd.MultiIndex):
         qqq.columns = qqq.columns.get_level_values(0)
 
-    close = qqq["Close"]
+    close = qqq["Close"].dropna()
     ma10 = close.rolling(10).mean().iloc[-1]
     ma20 = close.rolling(20).mean().iloc[-1]
     ma200 = close.rolling(200).mean().iloc[-1]
@@ -245,7 +333,100 @@ def check_market_signal():
     }
 
 # ==========================================
-# 3. 섹터 집중도 집계 헬퍼
+# 3. 최종 후보 실적 · 수주 촉매 자동 웹검색 (yfinance + Google News RSS)
+# ==========================================
+def fetch_catalyst_for_ticker(ticker):
+    """최종 돌파 후보 종목의 최근 어닝 서프라이즈 + 실적/수주/M&A 뉴스 자동 수집"""
+    eps_tag = "실적정보없음"
+    news_tags = []
+    top_headline = "-"
+    top_link = ""
+    ma_flag = False
+
+    # 1) yfinance 최근 어닝 서프라이즈 및 매출 성장률 조회
+    try:
+        tk = yf.Ticker(ticker)
+        surprise_str = ""
+        try:
+            ed = tk.earnings_dates
+            if ed is not None and not ed.empty:
+                surp_col = next((c for c in ed.columns if "Surprise" in str(c)), None)
+                rep_col = next((c for c in ed.columns if "Reported" in str(c)), None)
+                if surp_col and rep_col:
+                    valid = ed[ed[rep_col].notna()]
+                    if not valid.empty:
+                        val = valid[surp_col].iloc[0]
+                        if pd.notna(val):
+                            val_f = float(val)
+                            # yfinance 버전에 따라 0.15(비율) 또는 15.0(%)로 반환되므로 보정
+                            pct = val_f * 100 if abs(val_f) <= 2.5 else val_f
+                            sign = "+" if pct >= 0 else ""
+                            surprise_str = f"EPS서프 {sign}{pct:.1f}%"
+        except Exception:
+            pass
+
+        rev_str = ""
+        try:
+            info = tk.info or {}
+            rev_g = info.get("revenueGrowth")
+            if rev_g is not None and pd.notna(rev_g):
+                rev_pct = float(rev_g) * 100
+                sign = "+" if rev_pct >= 0 else ""
+                rev_str = f"매출{sign}{rev_pct:.0f}%"
+        except Exception:
+            pass
+
+        parts = [p for p in (surprise_str, rev_str) if p]
+        if parts:
+            eps_tag = " · ".join(parts)
+    except Exception:
+        pass
+
+    # 2) Google News RSS 웹검색 (최근 30일 실적·가이던스·수주·M&A 헤드라인)
+    try:
+        query = f"{ticker} stock (earnings OR guidance OR contract OR award OR acquisition) when:30d"
+        rss_url = f"https://news.google.com/rss/search?q={quote_plus(query)}&hl=en-US&gl=US&ceid=US:en"
+        res = requests.get(rss_url, headers={"User-Agent": "Mozilla/5.0"}, timeout=10)
+        if res.status_code == 200:
+            root = ET.fromstring(res.content)
+            items = root.findall(".//item")[:5]
+            matched_keys = set()
+            for idx, item in enumerate(items):
+                title = (item.findtext("title") or "").strip()
+                link = (item.findtext("link") or "").strip()
+                t_low = title.lower()
+
+                if idx == 0 and title:
+                    top_headline = title[:85] + ("..." if len(title) > 85 else "")
+                    top_link = link
+
+                if any(k in t_low for k in ("buyout", "all-cash", "to be acquired", "merger agreement", "takeover")):
+                    ma_flag = True
+                    matched_keys.add("⚠️M&A주의")
+                if any(k in t_low for k in ("beat", "beats", "surprise", "tops estimates", "exceeds")):
+                    matched_keys.add("실적상회")
+                if any(k in t_low for k in ("raises guidance", "lifts outlook", "raises outlook", "boosts guidance", "enhances")):
+                    matched_keys.add("가이던스↑")
+                if any(k in t_low for k in ("contract", "award", "backlog", "order", "deal", "wins $")):
+                    matched_keys.add("대형수주")
+                if any(k in t_low for k in ("s&p 500", "added to", "fda approval")):
+                    matched_keys.add("편입/승인")
+
+            news_tags = sorted(list(matched_keys))
+    except Exception:
+        pass
+
+    tag_str = " / ".join(news_tags) if news_tags else "일반흐름"
+    summary = f"{eps_tag} | {tag_str}"
+    return {
+        "Catalyst_Summary": summary,
+        "News_Headline": top_headline,
+        "News_Link": top_link,
+        "MA_Flag": ma_flag,
+    }
+
+# ==========================================
+# 4. 섹터 집중도 집계 헬퍼
 # ==========================================
 def summarize_sectors(df, top_k=5):
     if df.empty:
@@ -269,7 +450,7 @@ def summarize_sectors(df, top_k=5):
     return grouped[:top_k]
 
 # ==========================================
-# 4. 쿨라메기 돌파 매매 스크리너 (선행 급등 +30%↑ · 방어주 제외)
+# 5. 쿨라메기 돌파 매매 스크리너 (M&A 선필터 + 방어주 제외 + 촉매 수집)
 # ==========================================
 def run_qullamaggie_screener(meta_map, min_adr_pct):
     tickers = sorted(list(meta_map.keys()))
@@ -329,7 +510,7 @@ def run_qullamaggie_screener(meta_map, min_adr_pct):
                 box_range_pct = (box_high - box_low) / box_low * 100
                 pivot_gap_pct = (curr_close / box_high - 1) * 100
 
-                # 선행 급등 측정: 최근 3개월(65거래일) 최저점 대비 박스 상단(피벗) 상승폭
+                # 선행 급등 측정: 최근 3개월(65거래일) 최저점 대비 피벗 상승폭
                 low_65d = float(low.iloc[-65:].min())
                 prior_move_3m = (box_high / low_65d - 1) * 100 if low_65d > 0 else 0.0
 
@@ -369,7 +550,7 @@ def run_qullamaggie_screener(meta_map, min_adr_pct):
             time.sleep(1.5)
 
     empty_sector_stats = {
-        "raw_leaders_total": 0,
+        "ma_excluded": 0,
         "defensive_excluded": 0,
         "active_leaders_total": 0,
         "leader_sectors": [],
@@ -380,11 +561,19 @@ def run_qullamaggie_screener(meta_map, min_adr_pct):
     if df_all.empty:
         return df_all, empty_sector_stats
 
-    # 1) 시장 전체 기준 모멘텀 상위 15% 주도주 추출 (방어주 제외 전 기준선 유지)
-    cutoff = df_all["Mom_Score"].quantile(0.85)
-    raw_leaders = df_all[df_all["Mom_Score"] >= cutoff].copy()
+    # [M&A 정밀 보정] 섹터 집계 전에 ADR 1.5% 미만 또는 박스폭 1.2% 미만 초저변동(M&A 고정주) 원천 제외
+    ma_mask = (df_all["ADR_20(%)"] < MA_BASE_ADR_FLOOR) | (df_all["Box_Range(%)"] < MIN_BOX_RANGE_PCT)
+    ma_excluded = int(ma_mask.sum())
+    df_clean = df_all[~ma_mask].copy()
 
-    # 2) 헬스케어·유틸리티 방어주 자동 제외
+    if df_clean.empty:
+        return df_clean, empty_sector_stats
+
+    # 1) M&A 제외 유니버스 기준 모멘텀 상위 15% 주도주 추출
+    cutoff = df_clean["Mom_Score"].quantile(0.85)
+    raw_leaders = df_clean[df_clean["Mom_Score"] >= cutoff].copy()
+
+    # 2) 헬스케어·유틸리티·필수소비재 방어주 자동 제외
     if EXCLUDE_DEFENSIVE_SECTORS:
         defensive_mask = raw_leaders["Sector"].isin(DEFENSIVE_SECTORS)
         defensive_excluded = int(defensive_mask.sum())
@@ -398,6 +587,7 @@ def run_qullamaggie_screener(meta_map, min_adr_pct):
         (leaders["Above_MA"] == True) &
         (leaders["Prior_3M(%)"] >= MIN_PRIOR_MOVE_PCT) &
         (leaders["Ret_3M(%)"] > 0) &
+        (leaders["Box_Range(%)"] >= MIN_BOX_RANGE_PCT) &
         (leaders["Box_Range(%)"] <= MAX_BOX_RANGE_PCT) &
         (leaders["Vol_5D_vs_50D(%)"] <= MAX_VOL_RATIO_PCT) &
         (leaders["Pivot_Gap(%)"] >= MIN_PIVOT_GAP_PCT) &
@@ -406,10 +596,27 @@ def run_qullamaggie_screener(meta_map, min_adr_pct):
 
     candidates = leaders[cond].sort_values(
         by=["Mom_Score", "Prior_3M(%)"], ascending=False
-    ).head(TOP_N_CANDIDATES)
+    ).head(TOP_N_CANDIDATES).copy()
+
+    # 4) 최종 통과 후보에 대해 실적·수주·M&A 촉매 웹검색 자동 수행
+    if not candidates.empty:
+        print(f"최종 후보 {len(candidates)}개 실적·수주 촉매 웹검색 중...")
+        cat_summaries, headlines, links, ma_flags = [], [], [], []
+        for t in candidates["Ticker"]:
+            c_info = fetch_catalyst_for_ticker(t)
+            cat_summaries.append(c_info["Catalyst_Summary"])
+            headlines.append(c_info["News_Headline"])
+            links.append(c_info["News_Link"])
+            ma_flags.append(c_info["MA_Flag"])
+            time.sleep(0.3)
+
+        candidates["Catalyst"] = cat_summaries
+        candidates["News_Headline"] = headlines
+        candidates["News_Link"] = links
+        candidates["MA_News_Flag"] = ma_flags
 
     sector_stats = {
-        "raw_leaders_total": len(raw_leaders),
+        "ma_excluded": ma_excluded,
         "defensive_excluded": defensive_excluded,
         "active_leaders_total": len(leaders),
         "leader_sectors": summarize_sectors(leaders, top_k=5),
@@ -419,15 +626,15 @@ def run_qullamaggie_screener(meta_map, min_adr_pct):
     return candidates, sector_stats
 
 # ==========================================
-# 5. 이메일 자동 발송 (Gmail SMTP · 주도 섹터 요약 포함)
+# 6. 이메일 자동 발송 (주도 섹터 + 실적·수주 촉매 요약 포함)
 # ==========================================
 def build_sector_summary_blocks(sector_stats):
     leader_sectors = sector_stats["leader_sectors"]
     cand_sectors = sector_stats["candidate_sectors"]
     active_total = sector_stats["active_leaders_total"]
     def_excluded = sector_stats["defensive_excluded"]
+    ma_excluded = sector_stats["ma_excluded"]
 
-    # HTML 블록
     if leader_sectors:
         top1 = leader_sectors[0]
         headline = f"🔥 최다 주도주 집중 섹터: <b>{top1['label']}</b> ({top1['count']}종목 · {top1['pct']}%)"
@@ -445,32 +652,28 @@ def build_sector_summary_blocks(sector_stats):
             )
         leader_table_html = (
             "<table class='sector-table'>"
-            "<thead><tr><th>순위</th><th>주도 섹터</th><th>종목 수(비중)</th><th>평균 3M 수익률</th><th>대표 주도주</th></tr></thead>"
+            "<thead><tr><th>순위</th><th>주도 섹터</th><th>종목 수(비중)</th><th>평균 3M 수익률</th><th>대표 주도주 (M&amp;A 제외)</th></tr></thead>"
             f"<tbody>{''.join(rows_html)}</tbody></table>"
         )
     else:
         headline = "주도 섹터 집계 데이터가 없습니다."
         leader_table_html = ""
 
-    if cand_sectors:
-        cand_line = " · ".join([f"{s['label']} {s['count']}개" for s in cand_sectors])
-    else:
-        cand_line = "돌파 조건 충족 종목 없음"
+    cand_line = " · ".join([f"{s['label']} {s['count']}개" for s in cand_sectors]) if cand_sectors else "돌파 조건 충족 종목 없음"
 
     html_block = f"""
     <div class="sector-box">
       <div style="font-size: 14.5px; margin-bottom: 6px;">{headline}</div>
       <div style="font-size: 12.5px; color: #374151; margin-bottom: 10px;">
-        • 모멘텀 상위 15% 주도주 <b>{active_total}개</b> 기준 (헬스케어·유틸리티 방어주 <b>{def_excluded}개 자동 제외</b>)<br>
+        • 모멘텀 상위 15% 주도주 <b>{active_total}개</b> 기준 (M&amp;A·저변동 <b>{ma_excluded}개 선제외</b> · 헬스케어/유틸/필수소비재 <b>{def_excluded}개 제외</b>)<br>
         • 최종 돌파 대기 후보 분포: <b>{cand_line}</b>
       </div>
       {leader_table_html}
     </div>
     """
 
-    # 평문 / 마크다운 블록
     plain_lines = [
-        f"[주도 섹터 집중도 요약 (모멘텀 상위 15% · 방어주 {def_excluded}개 제외 · 총 {active_total}개)]"
+        f"[주도 섹터 집중도 요약 (M&A·저변동 {ma_excluded}개 선제외 · 방어주 {def_excluded}개 제외 · 활성 주도주 {active_total}개)]"
     ]
     if leader_sectors:
         for idx, s in enumerate(leader_sectors, 1):
@@ -483,6 +686,24 @@ def build_sector_summary_blocks(sector_stats):
 
     return html_block, "\n".join(plain_lines)
 
+def build_catalyst_news_html(candidates):
+    if candidates.empty:
+        return ""
+    items_html = []
+    for _, row in candidates.iterrows():
+        t = row["Ticker"]
+        cat = row.get("Catalyst", "-")
+        hl = row.get("News_Headline", "-")
+        link = row.get("News_Link", "")
+        link_html = f"<a href='{link}' style='color:#1d4ed8;text-decoration:none;'>{hl}</a>" if link else hl
+        items_html.append(f"<li style='margin-bottom:6px;'><b>{t}</b> ({cat}) — {link_html}</li>")
+    return (
+        "<div class='news-box'>"
+        "<div style='font-size:14px;font-weight:bold;margin-bottom:8px;'>📰 후보 종목 실적 · 수주 촉매 웹검색 브리핑 (최근 30일)</div>"
+        f"<ul style='margin:0;padding-left:18px;font-size:12.5px;'>{''.join(items_html)}</ul>"
+        "</div>"
+    )
+
 def send_email_report(today_str, signal, stats, active_mode, min_adr_pct, candidates, sector_stats, csv_path):
     sender = os.environ.get("EMAIL_ADDRESS", "").strip()
     password = os.environ.get("EMAIL_PASSWORD", "").strip()
@@ -491,28 +712,24 @@ def send_email_report(today_str, signal, stats, active_mode, min_adr_pct, candid
         print("⚠️ EMAIL_ADDRESS 또는 EMAIL_PASSWORD 환경변수가 비어 있어 이메일 발송을 건너뜁니다.")
         return
 
-    top_sector_tag = ""
-    if sector_stats["leader_sectors"]:
-        top1 = sector_stats["leader_sectors"][0]
-        top_sector_tag = f" | 주도:{top1['label']}"
-
+    top_sector_tag = f" | 주도:{sector_stats['leader_sectors'][0]['label']}" if sector_stats["leader_sectors"] else ""
     light_emoji = "🟢" if signal["is_green"] else "🔴"
+
     if signal["is_green"]:
         subject = f"[쿨라메기 {light_emoji}] {today_str} 상승장 돌파 후보 ({len(candidates)}개{top_sector_tag})"
-        banner_bg = "#e8f5e9"
-        banner_border = "#2e7d32"
-        banner_msg = f"상승장 신호등 점등 — 방어주 제외 고탄력 주도주(선행급등 +{MIN_PRIOR_MOVE_PCT:.0f}%↑ · ADR {min_adr_pct}%↑) 실전 진입 허용"
+        banner_bg, banner_border = "#e8f5e9", "#2e7d32"
+        banner_msg = f"상승장 신호등 점등 — 방어주·M&A 제외 고탄력 주도주(선행급등 +{MIN_PRIOR_MOVE_PCT:.0f}%↑ · ADR {min_adr_pct}%↑) 진입 허용"
     else:
         subject = f"[쿨라메기 {light_emoji}] {today_str} 매수 금지 · 후보 {len(candidates)}개{top_sector_tag}"
-        banner_bg = "#ffebee"
-        banner_border = "#c62828"
+        banner_bg, banner_border = "#ffebee", "#c62828"
         banner_msg = "경고: QQQ 10일선 < 20일선 또는 200일선 이탈 상태입니다. 원칙상 신규 돌파 매수를 금지하고 현금을 지키세요."
 
     sector_html, sector_plain = build_sector_summary_blocks(sector_stats)
+    catalyst_html = build_catalyst_news_html(candidates)
 
     display_cols = [
         "Ticker", "Sector_KR", "Universe", "Close", "Pivot_10D", "Pivot_Gap(%)",
-        "Prior_3M(%)", "Box_Range(%)", "Vol_5D_vs_50D(%)", "Ret_3M(%)", "ADR_20(%)"
+        "Prior_3M(%)", "Box_Range(%)", "Vol_5D_vs_50D(%)", "ADR_20(%)", "Catalyst"
     ]
 
     if candidates.empty:
@@ -529,23 +746,24 @@ def send_email_report(today_str, signal, stats, active_mode, min_adr_pct, candid
       <style>
         body {{ font-family: -apple-system, BlinkMacSystemFont, 'Malgun Gothic', sans-serif; color: #222; line-height: 1.5; }}
         .box {{ background: {banner_bg}; border-left: 5px solid {banner_border}; padding: 14px 16px; border-radius: 6px; margin-bottom: 14px; }}
-        .sector-box {{ background: #f0f7ff; border-left: 5px solid #2563eb; padding: 14px 16px; border-radius: 6px; margin-bottom: 16px; }}
+        .sector-box {{ background: #f0f7ff; border-left: 5px solid #2563eb; padding: 14px 16px; border-radius: 6px; margin-bottom: 14px; }}
+        .news-box {{ background: #f9fafb; border: 1px solid #e5e7eb; padding: 14px 16px; border-radius: 6px; margin-top: 16px; }}
         .meta {{ font-size: 12.5px; color: #374151; margin-bottom: 14px; }}
         .sector-table {{ border-collapse: collapse; width: 100%; font-size: 12.5px; background: #ffffff; }}
         .sector-table th {{ background-color: #1e3a8a; color: #ffffff; padding: 6px 8px; text-align: left; }}
         .sector-table td {{ border-bottom: 1px solid #dbeafe; padding: 6px 8px; }}
-        .stock-table {{ border-collapse: collapse; width: 100%; font-size: 12.5px; }}
-        .stock-table th {{ background-color: #1f2937; color: #ffffff; padding: 8px 8px; text-align: right; }}
-        .stock-table th:nth-child(1), .stock-table th:nth-child(2), .stock-table th:nth-child(3) {{ text-align: left; }}
-        .stock-table td {{ border-bottom: 1px solid #e5e7eb; padding: 7px 8px; text-align: right; }}
+        .stock-table {{ border-collapse: collapse; width: 100%; font-size: 12px; }}
+        .stock-table th {{ background-color: #1f2937; color: #ffffff; padding: 7px 6px; text-align: right; }}
+        .stock-table th:nth-child(1), .stock-table th:nth-child(2), .stock-table th:nth-child(3), .stock-table th:last-child {{ text-align: left; }}
+        .stock-table td {{ border-bottom: 1px solid #e5e7eb; padding: 7px 6px; text-align: right; }}
         .stock-table td:nth-child(1) {{ text-align: left; font-weight: bold; color: #111827; }}
-        .stock-table td:nth-child(2), .stock-table td:nth-child(3) {{ text-align: left; color: #4b5563; }}
+        .stock-table td:nth-child(2), .stock-table td:nth-child(3), .stock-table td:last-child {{ text-align: left; color: #374151; }}
         .stock-table tr:nth-child(even) {{ background-color: #f9fafb; }}
-        .footer {{ margin-top: 20px; font-size: 12px; color: #6b7280; border-top: 1px solid #e5e7eb; padding-top: 10px; }}
+        .footer {{ margin-top: 18px; font-size: 12px; color: #6b7280; border-top: 1px solid #e5e7eb; padding-top: 10px; }}
       </style>
     </head>
     <body>
-      <h2>🚦 쿨라메기 돌파 매매 스크리너 v2.1 ({today_str})</h2>
+      <h2>🚦 쿨라메기 돌파 매매 스크리너 v2.2 ({today_str})</h2>
       <div class="box">
         <div style="font-size: 16px; font-weight: bold; margin-bottom: 6px;">시장 신호등: {signal['status']}</div>
         <div style="font-size: 13px; margin-bottom: 8px;">
@@ -560,15 +778,17 @@ def send_email_report(today_str, signal, stats, active_mode, min_adr_pct, candid
       {sector_html}
 
       <div class="meta">
-        • <b>적용 모드:</b> {active_mode} (최소 ADR {min_adr_pct}%↑ · 선행 3M 급등 +{MIN_PRIOR_MOVE_PCT:.0f}%↑ · 헬스케어/유틸리티 제외)<br>
+        • <b>적용 모드:</b> {active_mode} (최소 ADR {min_adr_pct}%↑ · 선행 3M 급등 +{MIN_PRIOR_MOVE_PCT:.0f}%↑ · 방어3섹터·M&amp;A 제외)<br>
         • <b>스캔 유니버스:</b> 대형주(S&amp;P500+NDX100) {stats['large_cap']}개 + {stats['r2k_source']} {stats['r2k_growth']}개 (총 {stats['total']}개)
       </div>
 
-      <h3>🎯 방어주 제외 · 선행 급등(+{MIN_PRIOR_MOVE_PCT:.0f}%↑) 돌파 대기 주도주 ({len(candidates)}개)</h3>
+      <h3>🎯 방어주·M&amp;A 제외 돌파 대기 주도주 ({len(candidates)}개)</h3>
       {table_html}
 
+      {catalyst_html}
+
       <div class="footer">
-        • <b>필터 기준:</b> 정배열(종가&gt;20일&gt;50일) · 선행 3M 급등 +{MIN_PRIOR_MOVE_PCT:.0f}%↑ · 10일 박스권 {MAX_BOX_RANGE_PCT}%↓ · 거래량 {MAX_VOL_RATIO_PCT}%↓ · ADR {min_adr_pct}%↑ · 헬스케어/유틸리티 제외<br>
+        • <b>필터 기준:</b> 정배열(종가&gt;20일&gt;50일) · 선행 3M +{MIN_PRIOR_MOVE_PCT:.0f}%↑ · 10일 박스 {MIN_BOX_RANGE_PCT}~{MAX_BOX_RANGE_PCT}% · 거래량 {MAX_VOL_RATIO_PCT}%↓ · ADR {min_adr_pct}%↑ · 헬스케어/유틸/필수소비재 제외<br>
         • <b>실전 원칙:</b> 1회 최대 손실 계좌의 0.5% 이내 · 당일 저점 이탈 시 전량 손절 · 3~5일 내 일부 익절 후 10/20일선 이탈 청산
       </div>
     </body>
@@ -576,12 +796,13 @@ def send_email_report(today_str, signal, stats, active_mode, min_adr_pct, candid
     """
 
     plain_text = (
-        f"[쿨라메기 스크리너 v2.1 | {today_str}]\n"
+        f"[쿨라메기 스크리너 v2.2 | {today_str}]\n"
         f"시장 신호등: {signal['status']} | 적용 모드: {active_mode}\n"
         f"QQQ 종가: ${signal['close']} | 10일선: ${signal['ma10']} | 20일선: ${signal['ma20']} | 200일선: ${signal['ma200']}\n"
+        f"유니버스: 대형주 {stats['large_cap']}개 + {stats['r2k_source']} {stats['r2k_growth']}개 (총 {stats['total']}개)\n"
         f"{banner_msg}\n\n"
         f"{sector_plain}\n\n"
-        f"[방어주 제외 돌파 대기 후보 ({len(candidates)}개)]\n"
+        f"[방어주·M&A 제외 돌파 대기 후보 ({len(candidates)}개)]\n"
         f"{plain_table}"
     )
 
@@ -635,12 +856,12 @@ def main():
     _, sector_plain = build_sector_summary_blocks(sector_stats)
 
     summary_lines = [
-        f"# 쿨라메기 돌파 매매 스크리너 v2.1 ({today_str})",
+        f"# 쿨라메기 돌파 매매 스크리너 v2.2 ({today_str})",
         f"## 🚦 시장 신호등: {signal['status']}",
         f"- **적용 모드:** {active_mode}",
         f"- **QQQ 종가:** ${signal['close']} | **10일선:** ${signal['ma10']} | **20일선:** ${signal['ma20']} | **200일선:** ${signal['ma200']}",
         f"- **스캔 유니버스:** 대형주 {stats['large_cap']}개 + {stats['r2k_source']} {stats['r2k_growth']}개 (총 {stats['total']}개)",
-        f"- **적용 필터:** 정배열 · 선행 3M 급등 +{MIN_PRIOR_MOVE_PCT:.0f}%↑ · 10일 박스권 {MAX_BOX_RANGE_PCT}%↓ · 거래량 {MAX_VOL_RATIO_PCT}%↓ · ADR {min_adr_pct}%↑ · **헬스케어/유틸리티 자동 제외**",
+        f"- **적용 필터:** 정배열 · 선행 3M +{MIN_PRIOR_MOVE_PCT:.0f}%↑ · 10일 박스 {MIN_BOX_RANGE_PCT}~{MAX_BOX_RANGE_PCT}% · 거래량 {MAX_VOL_RATIO_PCT}%↓ · ADR {min_adr_pct}%↑ · **방어3섹터·M&A 제외**",
         "",
         "## 🔥 주도 섹터 집중도 요약",
         "```text",
@@ -656,7 +877,7 @@ def main():
     if candidates.empty:
         summary_lines.append("조건을 충족하는 돌파 대기 종목이 없습니다.")
     else:
-        cols = ["Ticker", "Sector_KR", "Universe", "Close", "Pivot_10D", "Pivot_Gap(%)", "Prior_3M(%)", "Box_Range(%)", "Vol_5D_vs_50D(%)", "Ret_3M(%)", "ADR_20(%)"]
+        cols = ["Ticker", "Sector_KR", "Universe", "Close", "Pivot_10D", "Pivot_Gap(%)", "Prior_3M(%)", "Box_Range(%)", "Vol_5D_vs_50D(%)", "ADR_20(%)", "Catalyst"]
         summary_lines.append(candidates[cols].rename(columns={"Sector_KR": "Sector"}).to_markdown(index=False))
 
     with open("output/qullamaggie_summary.md", "w", encoding="utf-8") as f:
