@@ -1,23 +1,20 @@
 ﻿Date,Market,Ticker,Name,Sector,Stage,Close,Change(%),MA20,BB_Lower,Env_Lower,Env_Pct(%),Disp20_Ref,MACD_Shrinking,Candle_OK,Avg_Value_Eok
-2026-12-15,US,FIS,Fidelity National Information Services,Financials,1순위: 동시이탈 후 재진입+MACD+캔들,23.05,0.22,25.42,22.38,22.87,10,90.69,True,True,2.5
-2026-12-15,US,APA,APA Corporation,Energy,관찰: BB+엔벨로프 동시 이탈 진행 중,38.05,-3.94,44.54,39.51,40.08,10,85.44,False,False,2.3
-2026-12-15,US,JKHY,Jack Henry & Associates,Financials,관찰: BB+엔벨로프 동시 이탈 진행 중,145.03,-5.36,169.43,149.83,152.49,10,85.6,False,False,1.6
-2026-12-15,US,LYB,LyondellBasell,Materials,관찰: BB+엔벨로프 동시 이탈 진행 중,46.42,-0.58,54.18,46.78,48.77,10,85.67,False,False,3.0
-2026-12-15,US,HAL,Halliburton,Energy,관찰: BB+엔벨로프 동시 이탈 진행 중,26.97,0.67,30.83,27.5,27.74,10,87.49,False,False,3.1
-2026-12-15,US,MET,MetLife,Financials,관찰: BB+엔벨로프 동시 이탈 진행 중,85.28,-3.12,97.31,87.83,87.58,10,87.64,False,False,3.9
-2026-12-15,US,DOW,Dow Inc.,Materials,관찰: BB+엔벨로프 동시 이탈 진행 중,25.09,-1.53,28.58,25.43,25.73,10,87.78,False,False,2.3
-2026-12-15,US,TFC,Truist Financial,Financials,관찰: BB+엔벨로프 동시 이탈 진행 중,40.27,-2.16,45.8,41.07,41.22,10,87.92,False,False,3.7
-2026-12-15,US,SLB,Schlumberger,Energy,관찰: BB+엔벨로프 동시 이탈 진행 중,41.79,-2.09,47.26,42.88,42.54,10,88.42,False,False,4.9
-2026-12-15,US,RF,Regions Financial Corporation,Financials,관찰: BB+엔벨로프 동시 이탈 진행 중,23.35,-2.42,26.38,23.85,23.74,10,88.53,False,False,3.3
-2026-12-15,US,HBAN,Huntington Bancshares,Financials,관찰: BB+엔벨로프 동시 이탈 진행 중,12.63,-1.56,14.26,12.72,12.83,10,88.57,False,False,4.0
-2026-12-15,US,PRU,Prudential Financial,Financials,관찰: BB+엔벨로프 동시 이탈 진행 중,103.47,-2.63,116.77,105.68,105.09,10,88.61,False,False,2.1
-2026-12-15,US,CFG,Citizens Financial Group,Financials,관찰: BB+엔벨로프 동시 이탈 진행 중,52.76,-1.88,59.32,53.44,53.39,10,88.94,False,False,2.7
-2026-12-15,US,SYF,Synchrony Financial,Financials,관찰: BB+엔벨로프 동시 이탈 진행 중,59.35,-3.57,66.58,60.86,59.92,10,89.14,False,False,2.4
-2026-12-15,US,SWK,Stanley Black & Decker,Industrials,관찰: BB+엔벨로프 동시 이탈 진행 중,95.36,-2.83,106.92,98.07,96.23,10,89.19,False,False,2.0
-2026-12-15,US,USB,U.S. Bancorp,Financials,관찰: BB+엔벨로프 동시 이탈 진행 중,50.49,-1.75,56.42,51.37,50.78,10,89.49,False,False,4.2
-2026-12-15,US,PNC,PNC Financial Services,Financials,관찰: BB+엔벨로프 동시 이탈 진행 중,190.41,-1.6,212.54,193.27,191.29,10,89.59,False,False,3.9
-2026-12-15,US,BEN,Franklin Resources,Financials,관찰: BB+엔벨로프 동시 이탈 진행 중,29.91,-1.77,33.37,30.62,30.04,10,89.62,False,False,1.1
-2026-12-15,US,OXY,Occidental Petroleum,Energy,관찰: BB+엔벨로프 동시 이탈 진행 중,47.85,-2.61,53.37,49.2,48.03,10,89.66,False,False,4.8
-2026-12-15,US,MTB,M&T Bank,Financials,관찰: BB+엔벨로프 동시 이탈 진행 중,184.28,-2.0,205.42,187.61,184.88,10,89.71,False,False,2.0
-2026-12-15,US,KEY,KeyCorp,Financials,관찰: BB+엔벨로프 동시 이탈 진행 중,17.35,-1.36,19.34,17.55,17.4,10,89.73,False,False,3.3
-2026-12-15,US,UBER,Uber,Industrials,관찰: BB+엔벨로프 동시 이탈 진행 중,57.61,-4.35,64.14,58.42,57.73,10,89.82,False,False,13.6
+2026-12-16,US,HAL,Halliburton,Energy,1순위: 동시이탈 후 재진입+MACD+캔들,27.68,2.63,30.62,27.06,27.56,10,90.4,True,True,3.3
+2026-12-16,US,USB,U.S. Bancorp,Financials,1순위: 동시이탈 후 재진입+MACD+캔들,50.74,0.5,56.0,50.55,50.4,10,90.61,True,True,4.3
+2026-12-16,US,MTB,M&T Bank,Financials,1순위: 동시이탈 후 재진입+MACD+캔들,185.01,0.4,203.97,184.55,183.57,10,90.7,True,True,2.0
+2026-12-16,US,CFG,Citizens Financial Group,Financials,1순위: 동시이탈 후 재진입+MACD+캔들,53.37,1.16,58.84,52.68,52.95,10,90.71,True,True,2.8
+2026-12-16,US,KEY,KeyCorp,Financials,1순위: 동시이탈 후 재진입+MACD+캔들,17.41,0.35,19.18,17.3,17.26,10,90.77,True,True,3.3
+2026-12-16,US,UBER,Uber,Industrials,1순위: 동시이탈 후 재진입+MACD+캔들,58.3,1.2,63.61,57.77,57.25,10,91.65,True,True,14.0
+2026-12-16,US,BEN,Franklin Resources,Financials,1순위: 동시이탈 후 재진입+MACD+캔들,30.73,2.74,33.19,30.25,29.87,10,92.59,True,True,1.2
+2026-12-16,US,HBAN,Huntington Bancshares,Financials,2순위: 동시이탈 후 재진입(MACD/캔들 대기),12.84,1.66,14.14,12.55,12.73,10,90.79,True,False,4.1
+2026-12-16,US,PNC,PNC Financial Services,Financials,2순위: 동시이탈 후 재진입(MACD/캔들 대기),191.48,0.56,210.9,190.36,189.81,10,90.79,True,False,4.0
+2026-12-16,US,OTIS,Otis Worldwide,Industrials,2순위: 동시이탈 후 재진입(MACD/캔들 대기),68.66,-0.35,75.61,68.33,68.05,10,90.8,True,False,2.6
+2026-12-16,US,SWK,Stanley Black & Decker,Industrials,2순위: 동시이탈 후 재진입(MACD/캔들 대기),96.64,1.34,106.35,96.45,95.72,10,90.87,True,False,2.0
+2026-12-16,US,SYF,Synchrony Financial,Financials,2순위: 동시이탈 후 재진입(MACD/캔들 대기),60.06,1.2,66.06,59.97,59.45,10,90.92,True,False,2.4
+2026-12-16,US,APO,Apollo Global Management,Financials,2순위: 동시이탈 후 재진입(MACD/캔들 대기),106.35,0.4,116.84,105.11,105.16,10,91.02,False,True,4.5
+2026-12-16,US,FITB,Fifth Third Bancorp,Financials,2순위: 동시이탈 후 재진입(MACD/캔들 대기),45.03,0.69,49.32,44.77,44.39,10,91.31,True,False,3.6
+2026-12-16,US,LYB,LyondellBasell,Materials,관찰: BB+엔벨로프 동시 이탈 진행 중,44.88,-3.32,53.43,45.48,48.09,10,84.0,False,False,3.2
+2026-12-16,US,COIN,Coinbase,Financials,관찰: BB+엔벨로프 동시 이탈 진행 중,86.57,-4.13,101.39,87.81,91.25,10,85.38,False,True,10.8
+2026-12-16,US,APA,APA Corporation,Energy,관찰: BB+엔벨로프 동시 이탈 진행 중,38.05,0.0,44.09,38.46,39.69,10,86.29,False,False,2.4
+2026-12-16,US,MET,MetLife,Financials,관찰: BB+엔벨로프 동시 이탈 진행 중,85.99,0.83,96.54,86.07,86.88,10,89.08,False,True,3.9
+2026-12-16,US,SLB,Schlumberger,Energy,관찰: BB+엔벨로프 동시 이탈 진행 중,41.9,0.26,46.93,42.01,42.23,10,89.29,False,False,4.9
