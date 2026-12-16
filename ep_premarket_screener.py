@@ -19,20 +19,33 @@ from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 
 # ==========================================
-# 0. 프리마켓 EP 스크리너 핵심 기준 설정
+# 0. 프리마켓 EP 스크리너 핵심 기준 설정 (v1.2)
 # ==========================================
-MIN_PRE_GAP_PCT = 10.0          # 최소 프리마켓 갭 상승률 (+10% 이상)
-MIN_PRICE = 3.0                 # 최소 주가 ($3 이상 — 소외주 EP 포착 확대)
-MIN_PRE_VOL = 50_000            # 최소 프리마켓 누적 거래량 (5만 주 이상, 호가 왜곡 제외)
-MIN_PRE_DOLLAR_VOL = 1_000_000  # 최소 프리마켓 거래대금 ($100만 이상)
-SMALL_MID_CAP_TOP_N = 500       # 중소형주 추가 스캔 개수
+MIN_PRE_GAP_PCT = 10.0             # 최종 프리마켓 갭 상승률 기준 (+10% 이상)
+FIRST_PASS_GAP_PCT = 9.0           # 1차 포착 여유 기준 (+9%↑ -> 실시간 호가 재검증)
+MIN_PRICE = 3.0                    # 최소 주가 ($3 이상)
 
-SEND_EMAIL_IF_EMPTY = True      # 0건일 때도 "EP 후보 없음" 확인 메일 발송 여부
-CHUNK_SIZE = 120                # yfinance 5분봉 분할 다운로드 단위
-TOP_N_CANDIDATES = 15           # 최대 출력 종목 수
+# 유동성·거래량 기준 (거래량 0 버그 방어 + 고가주 수량 왜곡 해소)
+STRONG_PRE_DOLLAR_VOL = 2_000_000  # 프리마켓 단독 거래대금 $200만↑ 시 즉시 통과
+MIN_PRE_DOLLAR_VOL = 500_000       # 일반 프리마켓 최소 거래대금 ($50만↑)
+MIN_AVG_DAILY_DOLLAR_VOL = 5_000_000    # 평소 20일 평균 거래대금 최소 ($500만↑)
+FALLBACK_DAILY_DOLLAR_VOL = 10_000_000  # API 거래량 미집계(0) 시 대체 유동성 기준 ($1,000만↑)
+
+EXTRA_GROWTH_API_TOP_N = 300       # S&P1500 외 신규 IPO·성장주 추가 스캔 개수
+SEND_EMAIL_IF_EMPTY = True         # 0건일 때도 확인 메일 발송 여부
+CHUNK_SIZE = 150                   # yfinance 5분봉 분할 다운로드 단위
+TOP_N_CANDIDATES = 15              # 최대 출력 종목 수
 
 ET_TZ = ZoneInfo("America/New_York")
 KST_TZ = ZoneInfo("Asia/Seoul")
+
+NASDAQ_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+    "Accept": "application/json, text/plain, */*",
+    "Accept-Language": "en-US,en;q=0.9",
+    "Origin": "https://www.nasdaq.com",
+    "Referer": "https://www.nasdaq.com/market-activity/pre-market",
+}
 
 OFFERING_KEYWORDS = (
     "public offering", "secondary offering", "direct offering", "registered direct",
@@ -48,8 +61,8 @@ NOISE_HEADLINE_PATTERNS = (
 
 CSV_COLUMNS = [
     "Ticker", "Pre_Price", "Prev_Close", "Pre_Gap(%)",
-    "Pre_Vol", "Pre_vs_50D(%)", "Ret_3M(%)", "ADR_20(%)",
-    "Chart_Fit", "Catalyst", "MA_Flag", "Offering_Flag", "News_Headline"
+    "Pre_Vol", "Vol_Source", "Pre_vs_50D(%)", "Ret_3M(%)",
+    "ADR_20(%)", "Chart_Fit", "Catalyst", "MA_Flag", "Offering_Flag", "News_Headline"
 ]
 
 def clean_ticker(raw_symbol):
@@ -60,12 +73,32 @@ def clean_ticker(raw_symbol):
         return sym
     return None
 
+def parse_num(val):
+    """'$278.15', '+16.95%', '142,350', '1.2M', '250K' 등을 안전하게 float 변환"""
+    if val is None or (isinstance(val, float) and np.isnan(val)):
+        return None
+    s = str(val).strip().upper()
+    if not s or s in {"N/A", "--", "NAN", "NONE", "-"}:
+        return None
+    s = s.replace("$", "").replace("%", "").replace(",", "").replace("+", "").strip()
+    mult = 1.0
+    if s.endswith("B"):
+        mult, s = 1e9, s[:-1]
+    elif s.endswith("M"):
+        mult, s = 1e6, s[:-1]
+    elif s.endswith("K"):
+        mult, s = 1e3, s[:-1]
+    try:
+        return float(s) * mult
+    except ValueError:
+        return None
+
 # ==========================================
-# 1. 서머타임(DST) 자동 판별 가드
+# 1. 서머타임(DST) 자동 판별 가드 (크론 지연 40분 허용)
 # ==========================================
 def should_run_now():
     """
-    GitHub Actions schedule 실행 시 미 동부시간 08:55 ~ 09:45 ET일 때만 실행.
+    GitHub Actions schedule 실행 시 미 동부시간 08:50 ~ 09:55 ET 구간만 실행.
     (동절기 23:15 KST / 서머타임 22:15 KST 자동 일치, 수동 실행은 항상 허용)
     """
     event_name = os.environ.get("GITHUB_EVENT_NAME", "").strip()
@@ -76,7 +109,7 @@ def should_run_now():
             print(f"⏸️ 주말({now_et.strftime('%Y-%m-%d %H:%M ET')})이므로 종료합니다.")
             return False
         et_minutes = now_et.hour * 60 + now_et.minute
-        if not (535 <= et_minutes <= 585):  # 08:55 ~ 09:45 ET
+        if not (530 <= et_minutes <= 595):  # 08:50 ~ 09:55 ET
             print(f"⏸️ 서머타임 가드: 현재 {now_et.strftime('%H:%M ET')} (09:15 ET 슬롯 아님) -> 정상 스킵")
             return False
     return True
@@ -119,128 +152,227 @@ def check_market_and_target_date():
     }
 
 # ==========================================
-# 3. 스캔 유니버스 수집 (프리마켓 급등 API + 대형/중소형주)
+# 3. 스캔 유니버스 수집 (S&P 1500 + NDX 100 + 프리마켓 Movers + 신규 성장주)
 # ==========================================
 def fetch_nasdaq_premarket_movers():
-    """1차: Nasdaq 프리마켓 급등·거래량 상위 종목 (유니버스 밖 돌발 소외주 포착용)"""
+    """Nasdaq 프리마켓 급등·거래량 상위 종목 (실제 프리마켓 가격·등락률·거래량 동시 수집)"""
     url = "https://api.nasdaq.com/api/marketmovers?assetclass=stocks"
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-        "Accept": "application/json, text/plain, */*",
-        "Origin": "https://www.nasdaq.com",
-        "Referer": "https://www.nasdaq.com/market-activity/pre-market",
-    }
+    movers_meta = {}
+    try:
+        res = requests.get(url, headers=NASDAQ_HEADERS, timeout=15)
+        res.raise_for_status()
+        data = res.json().get("data", {}) or {}
+        pm = data.get("preMarket") or data.get("PreMarket") or {}
+        for key in ("MostAdvanced", "MostActive"):
+            rows = (pm.get(key, {}) or {}).get("table", {}).get("rows", []) or []
+            for r in rows:
+                sym = clean_ticker(str(r.get("symbol", "")))
+                if not sym:
+                    continue
+                price = parse_num(r.get("lastSalePrice"))
+                pct = parse_num(r.get("percentageChange") or r.get("change"))
+                vol = parse_num(r.get("volume")) or 0.0
+                prev_info = movers_meta.get(sym, {})
+                movers_meta[sym] = {
+                    "price": price if price else prev_info.get("price"),
+                    "gap_pct": pct if pct is not None else prev_info.get("gap_pct"),
+                    "vol": int(max(vol, prev_info.get("vol", 0))),
+                }
+    except Exception as e:
+        print(f"  [참고] Nasdaq 프리마켓 Movers 조회 생략: {e}")
+    return movers_meta
+
+def fetch_wiki_index_tickers(url):
+    headers = {"User-Agent": "Mozilla/5.0"}
     found = set()
     try:
         res = requests.get(url, headers=headers, timeout=15)
         res.raise_for_status()
-        data = res.json().get("data", {})
-        pm = data.get("preMarket", {}) or data.get("PreMarket", {})
-        for key in ("MostAdvanced", "MostActive"):
-            rows = pm.get(key, {}).get("table", {}).get("rows", []) or []
-            for r in rows:
-                sym = clean_ticker(str(r.get("symbol", "")))
-                if sym:
-                    found.add(sym)
+        for df in pd.read_html(StringIO(res.text)):
+            col = next((c for c in df.columns if str(c).strip() in {"Symbol", "Ticker"}), None)
+            if col:
+                for s in df[col]:
+                    sym = clean_ticker(str(s))
+                    if sym:
+                        found.add(sym)
+                break
     except Exception as e:
-        print(f"  [참고] Nasdaq 프리마켓 Movers 조회 생략: {e}")
+        print(f"  위키 수집 일부 실패({url}): {e}")
     return found
 
 def fetch_core_universe():
-    """2차: S&P 500 + NASDAQ 100 + Nasdaq 중소형($3억~$150억) 핵심 유니버스"""
-    headers = {"User-Agent": "Mozilla/5.0"}
-    tickers = set()
+    """S&P 500 + NASDAQ 100 + S&P MidCap 400 + S&P SmallCap 600 + 신규 성장주 + 프리마켓 Movers"""
+    sp500 = fetch_wiki_index_tickers("https://en.wikipedia.org/wiki/List_of_S%26P_500_companies")
+    ndx100 = fetch_wiki_index_tickers("https://en.wikipedia.org/wiki/Nasdaq-100")
+    sp400 = fetch_wiki_index_tickers("https://en.wikipedia.org/wiki/List_of_S%26P_400_companies")
+    sp600 = fetch_wiki_index_tickers("https://en.wikipedia.org/wiki/List_of_S%26P_600_companies")
 
-    try:
-        res = requests.get("https://en.wikipedia.org/wiki/List_of_S%26P_500_companies", headers=headers, timeout=15)
-        df = pd.read_html(StringIO(res.text))[0]
-        for s in df["Symbol"]:
-            sym = clean_ticker(str(s))
-            if sym:
-                tickers.add(sym)
-    except Exception as e:
-        print(f"  S&P 500 수집 실패: {e}")
+    core = sp500 | ndx100 | sp400 | sp600
 
-    try:
-        res = requests.get("https://en.wikipedia.org/wiki/Nasdaq-100", headers=headers, timeout=15)
-        for t in pd.read_html(StringIO(res.text)):
-            col = "Ticker" if "Ticker" in t.columns else ("Symbol" if "Symbol" in t.columns else None)
-            if col:
-                for s in t[col]:
-                    sym = clean_ticker(str(s))
-                    if sym:
-                        tickers.add(sym)
-                break
-    except Exception as e:
-        print(f"  NASDAQ 100 수집 실패: {e}")
-
-    small_mid = set()
+    # S&P 1500 외 신규 IPO·인기 성장주(HNGE 등) 추가 확보
+    extra_growth = set()
     try:
         api_url = "https://api.nasdaq.com/api/screener/stocks?tableonly=true&limit=6000&download=true"
-        api_headers = {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-            "Accept": "application/json, text/plain, */*",
-            "Origin": "https://www.nasdaq.com",
-            "Referer": "https://www.nasdaq.com/market-activity/stocks/screener",
-        }
-        res = requests.get(api_url, headers=api_headers, timeout=25)
+        res = requests.get(api_url, headers=NASDAQ_HEADERS, timeout=25)
         res.raise_for_status()
-        rows = res.json().get("data", {}).get("rows", [])
+        rows = res.json().get("data", {}).get("rows", []) or []
         parsed = []
         for r in rows:
             sym = clean_ticker(str(r.get("symbol", "")))
-            if not sym:
+            if not sym or sym in core:
                 continue
-            try:
-                mcap = float(str(r.get("marketCap", "")).replace(",", "").strip())
-                price = float(str(r.get("lastsale", "")).replace("$", "").replace(",", "").strip())
-            except ValueError:
-                continue
-            if 300_000_000 <= mcap <= 15_000_000_000 and price >= MIN_PRICE * 0.8:
-                parsed.append((mcap, sym))
+            mcap = parse_num(r.get("marketCap"))
+            price = parse_num(r.get("lastsale"))
+            vol = parse_num(r.get("volume")) or 0.0
+            if mcap and price and (300_000_000 <= mcap <= 25_000_000_000) and price >= MIN_PRICE:
+                parsed.append((vol * price, sym))
         parsed.sort(key=lambda x: x[0], reverse=True)
-        for _, sym in parsed[:SMALL_MID_CAP_TOP_N]:
-            small_mid.add(sym)
+        for _, sym in parsed[:EXTRA_GROWTH_API_TOP_N]:
+            extra_growth.add(sym)
     except Exception as e:
-        print(f"  Nasdaq API 실패({e}) -> S&P 400+600 우회")
-        for url in (
-            "https://en.wikipedia.org/wiki/List_of_S%26P_400_companies",
-            "https://en.wikipedia.org/wiki/List_of_S%26P_600_companies",
-        ):
-            try:
-                res = requests.get(url, headers=headers, timeout=15)
-                df = pd.read_html(StringIO(res.text))[0]
-                col = next((c for c in df.columns if "Symbol" in str(c) or "Ticker" in str(c)), None)
-                if col:
-                    for s in df[col]:
-                        sym = clean_ticker(str(s))
-                        if sym:
-                            small_mid.add(sym)
-            except Exception:
-                continue
+        print(f"  [참고] 추가 성장주 API 생략: {e}")
 
-    pm_movers = fetch_nasdaq_premarket_movers()
-    all_tickers = sorted(tickers | small_mid | pm_movers)
-    print(f"스캔 대상 수집 완료 -> 핵심 유니버스: {len(tickers | small_mid)}개 + 프리마켓 Movers: {len(pm_movers)}개 (총 {len(all_tickers)}개)")
-    return all_tickers
+    pm_movers_meta = fetch_nasdaq_premarket_movers()
+    all_tickers = sorted(core | extra_growth | set(pm_movers_meta.keys()))
+    print(
+        f"스캔 대상 수집 완료 -> S&P1500+NDX: {len(core)}개 | 신규성장주: {len(extra_growth)}개 | "
+        f"프리마켓 Movers: {len(pm_movers_meta)}개 (총 {len(all_tickers)}개)"
+    )
+    return all_tickers, pm_movers_meta
 
 # ==========================================
-# 4. 호재 촉매 · M&A · 유상증자(🚫증자주의) · 소외주 여부 정밀 검증
+# 4. 실시간 프리마켓 가격 · 실제 거래량 4단계 정밀 조회 (0 버그 해결 핵심)
 # ==========================================
-def enrich_ep_candidate(row_dict, target_date):
-    t = row_dict["Ticker"]
+def fetch_live_premarket_quote(ticker, fallback_price, prev_close, yf_5m_vol, target_date, pm_movers_meta):
+    """
+    yfinance 5분봉 거래량 0 버그를 해결하기 위해 1차 포착 종목(소수)만
+    Nasdaq 실시간 API -> Nasdaq Movers -> Yahoo .info -> 1분봉 순으로 실제 거래량·가격 조회.
+    """
+    best_price = fallback_price
+    best_vol = int(yf_5m_vol or 0)
+    vol_source = "5분봉" if best_vol > 0 else "미집계"
+    nasdaq_sym = ticker.replace("-", ".")
+
+    # [1단계] Nasdaq Quote Info API (secondaryData가 프리마켓 실시간 가격·거래량 제공)
+    try:
+        info_url = f"https://api.nasdaq.com/api/quote/{nasdaq_sym}/info?assetclass=stocks"
+        res = requests.get(info_url, headers=NASDAQ_HEADERS, timeout=8)
+        if res.status_code == 200:
+            data = res.json().get("data", {}) or {}
+            sec = data.get("secondaryData") or {}
+            pri = data.get("primaryData") or {}
+            indicator = str(sec.get("marketIndicator", "") or data.get("marketStatus", "")).lower()
+
+            if sec and ("pre" in indicator or sec.get("lastSalePrice")):
+                p = parse_num(sec.get("lastSalePrice"))
+                v = parse_num(sec.get("volume"))
+                if p and p >= MIN_PRICE:
+                    best_price = p
+                if v and int(v) > best_vol:
+                    best_vol = int(v)
+                    vol_source = "Nasdaq실시간"
+
+            # primaryData에 전일 종가가 더 정확하면 보정
+            if prev_close <= 0 and pri.get("lastSalePrice"):
+                p_prev = parse_num(pri.get("lastSalePrice"))
+                if p_prev:
+                    prev_close = p_prev
+    except Exception:
+        pass
+
+    # [2단계] Nasdaq Extended-Trading 전용 API (프리마켓 누적 거래량 직접 조회)
+    if best_vol == 0:
+        try:
+            ext_url = f"https://api.nasdaq.com/api/quote/{nasdaq_sym}/extended-trading?assetclass=stocks&markettype=pre"
+            res = requests.get(ext_url, headers=NASDAQ_HEADERS, timeout=8)
+            if res.status_code == 200:
+                data = res.json().get("data", {}) or {}
+                p = parse_num(data.get("lastSalePrice"))
+                v = parse_num(data.get("volume") or data.get("totalVolume"))
+                if p and p >= MIN_PRICE and best_price == fallback_price:
+                    best_price = p
+                if v and int(v) > best_vol:
+                    best_vol = int(v)
+                    vol_source = "Nasdaq확장"
+        except Exception:
+            pass
+
+    # [3단계] Nasdaq Movers 캐시 확인
+    mv = pm_movers_meta.get(ticker)
+    if mv:
+        if mv.get("vol", 0) > best_vol:
+            best_vol = int(mv["vol"])
+            vol_source = "NasdaqMovers"
+        if mv.get("price") and best_price == fallback_price:
+            best_price = float(mv["price"])
+
+    # [4단계] Yahoo Finance Ticker.info (preMarketPrice / preMarketVolume) + 1분봉 폴백
+    tk_info = {}
+    try:
+        tk = yf.Ticker(ticker)
+        tk_info = tk.info or {}
+        pm_p = parse_num(tk_info.get("preMarketPrice"))
+        pm_v = parse_num(tk_info.get("preMarketVolume"))
+        y_prev = parse_num(tk_info.get("regularMarketPreviousClose") or tk_info.get("previousClose"))
+
+        if pm_p and pm_p >= MIN_PRICE and best_price == fallback_price:
+            best_price = pm_p
+        if y_prev and prev_close <= 0:
+            prev_close = y_prev
+        if pm_v and int(pm_v) > best_vol:
+            best_vol = int(pm_v)
+            vol_source = "Yahoo실시간"
+    except Exception:
+        pass
+
+    if best_vol == 0:
+        try:
+            df_1m = yf.download(ticker, period="1d", interval="1m", prepost=True, progress=False, auto_adjust=True)
+            if isinstance(df_1m.columns, pd.MultiIndex):
+                df_1m.columns = df_1m.columns.get_level_values(0)
+            if not df_1m.empty:
+                if df_1m.index.tz is None:
+                    df_1m.index = df_1m.index.tz_localize("UTC").tz_convert(ET_TZ)
+                else:
+                    df_1m.index = df_1m.index.tz_convert(ET_TZ)
+                pre_1m = df_1m[
+                    (df_1m.index.date == target_date) &
+                    (df_1m.index.time >= datetime.time(4, 0)) &
+                    (df_1m.index.time < datetime.time(9, 30))
+                ]
+                if not pre_1m.empty:
+                    v_1m = int(pre_1m["Volume"].fillna(0).sum())
+                    if v_1m > best_vol:
+                        best_vol = v_1m
+                        vol_source = "Yahoo1분봉"
+        except Exception:
+            pass
+
+    return best_price, prev_close, best_vol, vol_source, tk_info
+
+# ==========================================
+# 5. 호재 촉매 · M&A · 유상증자 · 유동성 최종 검증
+# ==========================================
+def enrich_and_validate_ep(hit, target_date, pm_movers_meta):
+    t = hit["Ticker"]
+    pre_price, prev_close, pre_vol, vol_source, tk_info = fetch_live_premarket_quote(
+        t, hit["Pre_Price"], hit["Prev_Close"], hit["Pre_Vol_5m"], target_date, pm_movers_meta
+    )
+
+    if prev_close <= 0 or pre_price < MIN_PRICE:
+        return None
+
+    gap_pct = (pre_price / prev_close - 1) * 100
+    if gap_pct < MIN_PRE_GAP_PCT:
+        return None
+
+    # 일봉 컨텍스트 (3개월 선행 수익률 · 20일 평균 거래대금 · 50일 평균 거래량 · 20일 ADR)
     ret_3m = np.nan
     adr_20 = np.nan
-    pre_vs_50d = 0.0
+    avg_vol_50 = 0.0
+    avg_dollar_vol_20 = 0.0
     chart_fit = "확인필요"
-    eps_tag = ""
-    news_tags = []
-    top_headline = "-"
-    top_link = ""
-    ma_flag = False
-    offering_flag = False
 
-    # 1) 일봉 컨텍스트
     try:
         df_d = yf.download(t, period="6mo", progress=False, auto_adjust=True)
         if isinstance(df_d.columns, pd.MultiIndex):
@@ -249,18 +381,14 @@ def enrich_ep_candidate(row_dict, target_date):
         if not df_d.empty and df_d.index[-1].date() == target_date:
             df_d = df_d.iloc[:-1]
 
-        if len(df_d) >= 65:
-            c = df_d["Close"]
-            h = df_d["High"]
-            l = df_d["Low"]
-            v = df_d["Volume"]
-
-            ret_3m = (float(c.iloc[-1]) / float(c.iloc[-64]) - 1) * 100
+        if len(df_d) >= 20:
+            c, h, l, v = df_d["Close"], df_d["High"], df_d["Low"], df_d["Volume"]
+            avg_dollar_vol_20 = float((c.iloc[-20:] * v.iloc[-20:]).mean())
             adr_20 = float(((h.iloc[-20:] / l.iloc[-20:]) - 1).mean() * 100)
-            avg_vol_50 = float(v.iloc[-50:].mean())
-            if avg_vol_50 > 0:
-                pre_vs_50d = (row_dict["Pre_Vol"] / avg_vol_50) * 100
+            avg_vol_50 = float(v.iloc[-50:].mean()) if len(df_d) >= 50 else float(v.mean())
 
+        if len(df_d) >= 65:
+            ret_3m = (float(df_d["Close"].iloc[-1]) / float(df_d["Close"].iloc[-64]) - 1) * 100
             if ret_3m <= 25.0:
                 chart_fit = "⭐이상적(소외/횡보)"
             elif ret_3m <= 50.0:
@@ -270,7 +398,27 @@ def enrich_ep_candidate(row_dict, target_date):
     except Exception:
         pass
 
-    # 2) yfinance 최근 어닝 서프라이즈 · 매출 성장률
+    # [핵심] 유동성 검증 — 거래량 0 버그 방어 + 고가주 수량 왜곡 해소
+    pre_dollar_vol = pre_price * pre_vol
+    if pre_vol > 0:
+        is_liquid = (
+            (pre_dollar_vol >= STRONG_PRE_DOLLAR_VOL) or
+            (pre_dollar_vol >= MIN_PRE_DOLLAR_VOL and avg_dollar_vol_20 >= MIN_AVG_DAILY_DOLLAR_VOL) or
+            (pre_vol >= 50_000 and pre_dollar_vol >= MIN_PRE_DOLLAR_VOL)
+        )
+    else:
+        # API 4단계 모두 거래량이 0(미집계)이면 평소 일봉 거래대금 $1,000만↑ 종목만 통과
+        is_liquid = (avg_dollar_vol_20 >= FALLBACK_DAILY_DOLLAR_VOL)
+        if is_liquid:
+            vol_source = "미집계(일봉통과)"
+
+    if not is_liquid:
+        return None
+
+    pre_vs_50d = round((pre_vol / avg_vol_50) * 100, 1) if (pre_vol > 0 and avg_vol_50 > 0) else 0.0
+
+    # 어닝 서프라이즈 · 매출 성장률
+    eps_tag = ""
     try:
         tk = yf.Ticker(t)
         parts = []
@@ -288,17 +436,20 @@ def enrich_ep_candidate(row_dict, target_date):
         except Exception:
             pass
 
-        try:
-            rev_g = (tk.info or {}).get("revenueGrowth")
-            if rev_g is not None and pd.notna(rev_g):
-                parts.append(f"매출{float(rev_g)*100:+.0f}%")
-        except Exception:
-            pass
+        rev_g = tk_info.get("revenueGrowth")
+        if rev_g is not None and pd.notna(rev_g):
+            parts.append(f"매출{float(rev_g)*100:+.0f}%")
         eps_tag = " · ".join(parts)
     except Exception:
         pass
 
-    # 3) Google News RSS (최근 7일 호재 · M&A · 유상증자 검색)
+    # Google News RSS (최근 7일 호재 · M&A · 유상증자 검색)
+    news_tags = []
+    top_headline = "-"
+    top_link = ""
+    ma_flag = False
+    offering_flag = False
+
     try:
         query = (
             f'"{t}" (earnings OR guidance OR contract OR award OR FDA OR acquires OR buyout OR offering OR dilution OR surges OR jumps) '
@@ -353,8 +504,15 @@ def enrich_ep_candidate(row_dict, target_date):
     else:
         final_fit = chart_fit
 
-    row_dict.update({
-        "Pre_vs_50D(%)": round(pre_vs_50d, 1),
+    return {
+        "Ticker": t,
+        "Pre_Price": round(pre_price, 2),
+        "Prev_Close": round(prev_close, 2),
+        "Pre_Gap(%)": round(gap_pct, 2),
+        "Pre_Vol": int(pre_vol),
+        "Pre_Vol_Disp": f"{int(pre_vol):,}" if pre_vol > 0 else "미집계(일봉통과)",
+        "Vol_Source": vol_source,
+        "Pre_vs_50D(%)": pre_vs_50d,
         "Ret_3M(%)": round(ret_3m, 1) if pd.notna(ret_3m) else np.nan,
         "ADR_20(%)": round(adr_20, 2) if pd.notna(adr_20) else np.nan,
         "Chart_Fit": final_fit,
@@ -363,21 +521,36 @@ def enrich_ep_candidate(row_dict, target_date):
         "Offering_Flag": offering_flag,
         "News_Headline": top_headline,
         "News_Link": top_link,
-    })
-    return row_dict
+    }
 
 # ==========================================
-# 5. 프리마켓 +10%↑ 갭상승 전수 스캔
+# 6. 프리마켓 갭상승 전수 스캔 (1차 가격 포착 -> 2차 실시간 거래량·유동성 검증)
 # ==========================================
-def scan_premarket_ep(tickers, target_date):
+def scan_premarket_ep(tickers, target_date, pm_movers_meta):
     total_chunks = (len(tickers) + CHUNK_SIZE - 1) // CHUNK_SIZE
     print(f"기준 프리마켓 날짜: {target_date} | {len(tickers)}개 종목 스캔 시작 ({total_chunks}개 배치)...")
 
-    hits = []
+    hits_map = {}
+
+    # 1차-A: Nasdaq 프리마켓 Movers 중 +9%↑ 종목 우선 등록 (yfinance 지연 방어)
+    for sym, mv in pm_movers_meta.items():
+        p = mv.get("price") or 0.0
+        g = mv.get("gap_pct")
+        if p >= MIN_PRICE and g is not None and g >= FIRST_PASS_GAP_PCT:
+            est_prev = p / (1.0 + g / 100.0) if (1.0 + g / 100.0) > 0 else 0.0
+            hits_map[sym] = {
+                "Ticker": sym,
+                "Pre_Price": p,
+                "Prev_Close": est_prev,
+                "Pre_Gap(%)": g,
+                "Pre_Vol_5m": int(mv.get("vol", 0)),
+            }
+
+    # 1차-B: 전체 유니버스 yfinance 프리마켓 5분봉 가격 스캔 (거래량 0 필터 제거!)
     for i in range(0, len(tickers), CHUNK_SIZE):
         chunk = tickers[i:i + CHUNK_SIZE]
         batch_no = i // CHUNK_SIZE + 1
-        print(f"  [{batch_no}/{total_chunks}] {len(chunk)}개 종목 프리마켓 조회 중...")
+        print(f"  [{batch_no}/{total_chunks}] {len(chunk)}개 종목 프리마켓 스캔 중...")
 
         try:
             data = yf.download(
@@ -424,47 +597,50 @@ def scan_premarket_ep(tickers, target_date):
 
                 prev_close = float(prev_rth["Close"].iloc[-1])
                 pre_price = float(pre_df["Close"].iloc[-1])
-                pre_vol = int(pre_df["Volume"].fillna(0).sum())
-                pre_dollar_vol = pre_price * pre_vol
+                pre_vol_5m = int(pre_df["Volume"].fillna(0).sum())
 
                 if prev_close <= 0 or pre_price < MIN_PRICE:
                     continue
 
                 gap_pct = (pre_price / prev_close - 1) * 100
-                if gap_pct >= MIN_PRE_GAP_PCT and pre_vol >= MIN_PRE_VOL and pre_dollar_vol >= MIN_PRE_DOLLAR_VOL:
-                    hits.append({
+                if gap_pct >= FIRST_PASS_GAP_PCT:
+                    hits_map[t] = {
                         "Ticker": t,
-                        "Pre_Price": round(pre_price, 2),
-                        "Prev_Close": round(prev_close, 2),
-                        "Pre_Gap(%)": round(gap_pct, 2),
-                        "Pre_Vol": pre_vol,
-                    })
+                        "Pre_Price": pre_price,
+                        "Prev_Close": prev_close,
+                        "Pre_Gap(%)": gap_pct,
+                        "Pre_Vol_5m": max(pre_vol_5m, hits_map.get(t, {}).get("Pre_Vol_5m", 0)),
+                    }
             except Exception:
                 continue
 
         if batch_no < total_chunks:
-            time.sleep(1.0)
+            time.sleep(0.8)
 
-    if not hits:
+    if not hits_map:
         return pd.DataFrame(columns=CSV_COLUMNS)
 
-    print(f"프리마켓 +{MIN_PRE_GAP_PCT:.0f}%↑ 1차 포착: {len(hits)}개 -> 호재·유상증자·차트 정밀 검증 중...")
-    enriched = []
-    for h in hits:
-        enriched.append(enrich_ep_candidate(h, target_date))
-        time.sleep(0.3)
+    print(f"1차 갭상승(+{FIRST_PASS_GAP_PCT:.0f}%↑) 포착: {len(hits_map)}개 -> 실시간 거래량·유동성·호재 정밀 검증 중...")
+    validated = []
+    for h in hits_map.values():
+        res_row = enrich_and_validate_ep(h, target_date, pm_movers_meta)
+        if res_row is not None:
+            validated.append(res_row)
+        time.sleep(0.25)
 
-    df_res = pd.DataFrame(enriched)
-    # M&A·유상증자 의심 종목은 맨 아래로 배치
+    if not validated:
+        return pd.DataFrame(columns=CSV_COLUMNS)
+
+    df_res = pd.DataFrame(validated)
     df_res = df_res.sort_values(
-        by=["MA_Flag", "Offering_Flag", "Pre_vs_50D(%)", "Pre_Gap(%)"],
+        by=["MA_Flag", "Offering_Flag", "Pre_Gap(%)", "Pre_vs_50D(%)"],
         ascending=[True, True, False, False]
     ).head(TOP_N_CANDIDATES).reset_index(drop=True)
 
     return df_res
 
 # ==========================================
-# 6. 이메일 발송 (Gmail SMTP)
+# 7. 이메일 발송 (Gmail SMTP · text/csv 첨부)
 # ==========================================
 def send_ep_email(now_kst_str, signal, df_ep, total_scanned, csv_path):
     sender = os.environ.get("EMAIL_ADDRESS", "").strip()
@@ -503,17 +679,18 @@ def send_ep_email(now_kst_str, signal, df_ep, total_scanned, csv_path):
     )
 
     disp_cols = [
-        "Ticker", "Pre_Price", "Pre_Gap(%)", "Pre_Vol",
+        "Ticker", "Pre_Price", "Pre_Gap(%)", "Pre_Vol_Disp", "Vol_Source",
         "Pre_vs_50D(%)", "Ret_3M(%)", "Chart_Fit", "Catalyst"
     ]
 
     if df_ep.empty:
-        table_html = f"<p style='color:#555;'>기준 충족 종목 없음 (조건: 프리마켓 갭 +{MIN_PRE_GAP_PCT:.0f}%↑ · 주가 ${MIN_PRICE:.0f}↑ · 프리마켓 거래량 {MIN_PRE_VOL:,}주↑ · 대금 ${MIN_PRE_DOLLAR_VOL:,}↑)</p>"
+        table_html = f"<p style='color:#555;'>기준 충족 종목 없음 (조건: 프리마켓 갭 +{MIN_PRE_GAP_PCT:.0f}%↑ · 주가 ${MIN_PRICE:.0f}↑ · 유동성 기준 충족)</p>"
         news_html = ""
         plain_table = "조건 충족 종목 없음"
     else:
-        table_html = df_ep[disp_cols].to_html(index=False, border=0, classes="ep-table")
-        plain_table = df_ep[disp_cols].to_string(index=False)
+        renamed = df_ep[disp_cols].rename(columns={"Pre_Vol_Disp": "Pre_Vol"})
+        table_html = renamed.to_html(index=False, border=0, classes="ep-table")
+        plain_table = renamed.to_string(index=False)
 
         news_items = []
         for _, row in df_ep.iterrows():
@@ -538,17 +715,17 @@ def send_ep_email(now_kst_str, signal, df_ep, total_scanned, csv_path):
         .news-box {{ background: #f9fafb; border: 1px solid #e5e7eb; padding: 14px 16px; border-radius: 6px; margin-top: 16px; }}
         .meta {{ font-size: 12.5px; color: #374151; margin-bottom: 12px; }}
         .ep-table {{ border-collapse: collapse; width: 100%; font-size: 12px; }}
-        .ep-table th {{ background-color: #111827; color: #ffffff; padding: 8px 7px; text-align: right; }}
-        .ep-table th:first-child, .ep-table th:nth-child(7), .ep-table th:last-child {{ text-align: left; }}
-        .ep-table td {{ border-bottom: 1px solid #e5e7eb; padding: 7px; text-align: right; }}
+        .ep-table th {{ background-color: #111827; color: #ffffff; padding: 8px 6px; text-align: right; }}
+        .ep-table th:first-child, .ep-table th:nth-child(5), .ep-table th:nth-child(8), .ep-table th:last-child {{ text-align: left; }}
+        .ep-table td {{ border-bottom: 1px solid #e5e7eb; padding: 7px 6px; text-align: right; }}
         .ep-table td:first-child {{ text-align: left; font-weight: bold; color: #111827; }}
-        .ep-table td:nth-child(7), .ep-table td:last-child {{ text-align: left; color: #374151; }}
+        .ep-table td:nth-child(5), .ep-table td:nth-child(8), .ep-table td:last-child {{ text-align: left; color: #374151; }}
         .ep-table tr:nth-child(even) {{ background-color: #f9fafb; }}
         .footer {{ margin-top: 18px; font-size: 12px; color: #6b7280; border-top: 1px solid #e5e7eb; padding-top: 10px; }}
       </style>
     </head>
     <body>
-      <h2>⚡ 쿨라메기 프리마켓 EP(에피소딕 피벗) 자동 스캔 v1.1 ({target_str})</h2>
+      <h2>⚡ 쿨라메기 프리마켓 EP(에피소딕 피벗) 자동 스캔 v1.2 ({target_str})</h2>
       <div class="box">
         <div style="font-size: 15.5px; font-weight: bold; margin-bottom: 6px;">시장 신호등: {signal['status']}</div>
         <div style="font-size: 13px; margin-bottom: 8px;">
@@ -561,8 +738,8 @@ def send_ep_email(now_kst_str, signal, df_ep, total_scanned, csv_path):
       </div>
 
       <div class="meta">
-        • <b>스캔 시각:</b> {now_kst_str} | <b>스캔 대상:</b> 총 {total_scanned}개 (주가 ${MIN_PRICE:.0f}↑ · 프리마켓 Movers + 대형/중소형주)<br>
-        • <b>Colab 자동 연동:</b> <code>output/ep_candidates.csv</code> 자동 갱신 완료 (M&amp;A·유상증자 경고 종목 자동 제외)
+        • <b>스캔 시각:</b> {now_kst_str} | <b>스캔 대상:</b> 총 {total_scanned}개 (S&amp;P1500+NDX100+신규성장주+프리마켓 Movers)<br>
+        • <b>거래량 0 버그 보정:</b> Nasdaq·Yahoo 실시간 거래량 4단계 조회 적용 (미집계 시 평소 일거래대금 $1,000만↑ 종목 자동 통과)
       </div>
 
       <h3>🔥 프리마켓 +{MIN_PRE_GAP_PCT:.0f}%↑ 갭상승 후보 ({len(df_ep)}개 · M&amp;A/증자 제외 실질 {valid_cnt}개)</h3>
@@ -572,14 +749,14 @@ def send_ep_email(now_kst_str, signal, df_ep, total_scanned, csv_path):
 
       <div class="footer">
         • <b>실전 EP 4관문:</b> ① 시장 신호등 🟢 ② 진짜 대형 호재(<b>🚫증자주의 · 🚫M&amp;A피인수 제외</b>) ③ 첫 5분봉 고점 돌파 ④ U자 예상 거래량 10x + 손절폭 1.5 ADR 이내<br>
-        • <b>소형주 리스크 팁:</b> $3~$5 구간 종목은 호가 스프레드와 슬리피지를 감안해 1회 손실 한도를 계좌의 0.25~0.3%로 보수적으로 운용하세요.
+        • <b>Colab 자동 연동:</b> <code>output/ep_candidates.csv</code> 자동 갱신 완료 → 23:35(서머타임 22:35) Colab <code>▶</code>만 실행하세요.
       </div>
     </body>
     </html>
     """
 
     plain_text = (
-        f"[프리마켓 EP 스캔 v1.1 | {target_str} | {now_kst_str}]\n"
+        f"[프리마켓 EP 스캔 v1.2 | {target_str} | {now_kst_str}]\n"
         f"시장 신호등: {signal['status']}\n"
         f"QQQ: ${signal['close']} | 10일선: ${signal['ma10']} | 20일선: ${signal['ma20']} | 200일선: ${signal['ma200']}\n"
         f"{banner_msg}\n\n"
@@ -599,7 +776,7 @@ def send_ep_email(now_kst_str, signal, df_ep, total_scanned, csv_path):
 
     if os.path.exists(csv_path):
         with open(csv_path, "rb") as f:
-            part = MIMEBase("application", "octet-stream")
+            part = MIMEBase("text", "csv", charset="utf-8")
             part.set_payload(f.read())
         encoders.encode_base64(part)
         part.add_header("Content-Disposition", f'attachment; filename="{os.path.basename(csv_path)}"')
@@ -622,10 +799,9 @@ def main():
     now_kst_str = datetime.datetime.now(KST_TZ).strftime("%Y-%m-%d %H:%M KST")
 
     signal = check_market_and_target_date()
-    tickers = fetch_core_universe()
-    df_ep = scan_premarket_ep(tickers, signal["target_date"])
+    tickers, pm_movers_meta = fetch_core_universe()
+    df_ep = scan_premarket_ep(tickers, signal["target_date"], pm_movers_meta)
 
-    # Colab 자동 연동용 CSV 저장 (M&A 피인수 · 유상증자 경고 종목 자동 제외)
     csv_path = "output/ep_candidates.csv"
     if df_ep.empty:
         pd.DataFrame(columns=CSV_COLUMNS).to_csv(csv_path, index=False, encoding="utf-8-sig")
@@ -634,9 +810,9 @@ def main():
         save_cols = [c for c in CSV_COLUMNS if c in df_for_csv.columns]
         df_for_csv[save_cols].to_csv(csv_path, index=False, encoding="utf-8-sig")
 
-    print(f"\n=== 프리마켓 EP 스캔 완료 ({signal['target_date']}) | 후보 {len(df_ep)}개 ===")
+    print(f"\n=== 프리마켓 EP 스캔 v1.2 완료 ({signal['target_date']}) | 후보 {len(df_ep)}개 ===")
     if not df_ep.empty:
-        print(df_ep[["Ticker", "Pre_Price", "Pre_Gap(%)", "Pre_Vol", "Pre_vs_50D(%)", "Chart_Fit", "Catalyst"]].to_string(index=False))
+        print(df_ep[["Ticker", "Pre_Price", "Pre_Gap(%)", "Pre_Vol_Disp", "Vol_Source", "Chart_Fit", "Catalyst"]].to_string(index=False))
 
     send_ep_email(now_kst_str, signal, df_ep, len(tickers), csv_path)
 
