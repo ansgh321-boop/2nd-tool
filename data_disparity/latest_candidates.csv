@@ -1,6 +1,6 @@
 ﻿Date,Universe,Ticker,Name,Sector,Priority,Status,Env_Reentry,Both_Break_Now,MACD_Shrinking,Candle_OK,Close(1차_50%),2차매수(-5%_25%),3차매수(-10%_25%),전량손절(총시드-10%),1차익절(20일선/+2%↑),5일선(잔여추세),BB_Lower,Env_Lower,Env_Pct(%),Change(%),Disp20,Disp20_Limit,MACD_Hist
-2026-12-16,S&P 500,UBER,Uber,Industrials,★S&P핵심TOP10,매수 후보 (BB+엔벨 재진입+MACD+캔들),True,False,True,True,58.3,55.38,52.47,50.41,63.61,59.41,57.77,57.25,10,1.2,91.65,90.0,-0.6217
-2026-12-16,러셀/중소형 TOP500,HLNE,Hamilton Lane,Financials,일반,매수 후보 (BB+엔벨 재진입+MACD+캔들),True,False,True,True,73.28,69.62,65.95,63.36,83.08,75.0,72.39,73.11,12,1.33,88.2,88.0,-1.491
-2026-12-16,러셀/중소형 TOP500,GBCI,Glacier Bancorp,Financials,일반,매수 후보 (BB+엔벨 재진입+MACD+캔들),True,False,True,True,38.32,36.4,34.49,33.13,43.42,39.57,38.15,38.21,12,-0.08,88.26,88.0,-0.6353
-2026-12-16,S&P 500,HAL,Halliburton,Energy,일반,매수 후보 (BB+엔벨 재진입+MACD+캔들),True,False,True,True,27.68,26.3,24.91,23.93,30.62,27.9,27.06,27.56,10,2.63,90.4,90.0,-0.4533
-2026-12-16,S&P 500,USB,U.S. Bancorp,Financials,일반,매수 후보 (BB+엔벨 재진입+MACD+캔들),True,False,True,True,50.74,48.2,45.67,43.87,56.0,51.71,50.55,50.4,10,0.5,90.61,90.0,-0.7193
+2026-12-17,S&P 500,UBER,Uber,Industrials,★S&P핵심TOP10,매수 후보 (BB+엔벨 재진입+MACD+캔들),True,False,True,True,58.93,55.98,53.04,50.95,63.12,59.09,57.45,56.81,10,1.08,93.36,90.0,-0.525
+2026-12-17,러셀/중소형 TOP500,THO,Thor Industries,Consumer Discretionary,일반,매수 후보 (BB+엔벨 재진입+MACD+캔들),True,False,True,True,61.51,58.43,55.36,53.18,71.61,62.79,59.58,60.87,15,1.25,85.89,85.0,-1.5519
+2026-12-17,S&P 500,OTIS,Otis Worldwide,Industrials,일반,매수 후보 (BB+엔벨 재진입+MACD+캔들),True,False,True,True,68.31,64.89,61.48,59.06,75.15,69.33,67.27,67.63,10,-0.51,90.9,90.0,-1.1854
+2026-12-17,S&P 500,PFG,Principal Financial Group,Financials,일반,매수 후보 (BB+엔벨 재진입+MACD+캔들),True,False,True,True,94.64,89.91,85.18,81.83,103.73,92.81,90.03,93.36,10,2.41,91.24,90.0,-1.5167
+2026-12-17,러셀/중소형 TOP500,MUR,Murphy Oil,Energy,일반,매수 후보 (BB+엔벨 재진입+MACD+캔들),True,False,True,True,27.66,26.28,24.89,23.92,30.91,27.21,26.4,27.2,12,2.75,89.49,88.0,-0.3073
