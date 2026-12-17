@@ -1,10 +1,56 @@
 import os
 import sys
+import time
 import smtplib
 import requests
 import pandas as pd
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
+
+
+def send_telegram_with_retry(tg_token: str, tg_chat_id: str, tg_msg: str, max_retries: int = 3):
+    url = f"https://api.telegram.org/bot{tg_token}/sendMessage"
+    payload = {"chat_id": tg_chat_id, "text": tg_msg[:4000]}
+
+    for attempt in range(1, max_retries + 1):
+        try:
+            resp = requests.post(
+                url,
+                json=payload,
+                headers={"Connection": "close"},
+                timeout=20,
+            )
+            print(f"텔레그램 발송 상태 (시도 {attempt}/{max_retries}): {resp.status_code}")
+            if resp.ok:
+                return True
+            print(f"텔레그램 응답 오류: {resp.text}")
+        except requests.RequestException as e:
+            print(f"텔레그램 연결 오류 (시도 {attempt}/{max_retries}): {e}")
+
+        if attempt < max_retries:
+            wait_sec = attempt * 3
+            print(f"{wait_sec}초 후 텔레그램 재전송 시도...")
+            time.sleep(wait_sec)
+
+    print("⚠️ 텔레그램 발송 최종 실패 (이메일 발송 및 CSV 커밋은 계속 진행합니다.)")
+    return False
+
+
+def send_email_with_retry(email_addr: str, email_pass: str, msg: MIMEMultipart, max_retries: int = 3):
+    for attempt in range(1, max_retries + 1):
+        try:
+            with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=20) as server:
+                server.login(email_addr, email_pass)
+                server.send_message(msg)
+            print("이메일 발송 완료")
+            return True
+        except Exception as e:
+            print(f"이메일 발송 오류 (시도 {attempt}/{max_retries}): {e}")
+            if attempt < max_retries:
+                time.sleep(attempt * 3)
+
+    print("⚠️ 이메일 발송 최종 실패 (CSV 커밋은 계속 진행합니다.)")
+    return False
 
 
 def send_notifications(strategy_name: str, csv_path: str):
@@ -44,13 +90,11 @@ def send_notifications(strategy_name: str, csv_path: str):
             lines.append(f"• {ticker} (${close}) - {status}\n  └ {extra}")
         tg_msg = "\n".join(lines)
 
-    # 텔레그램 발송
+    # 텔레그램 발송 (실패해도 중단하지 않음)
     tg_token = os.environ.get("TELEGRAM_TOKEN")
     tg_chat_id = os.environ.get("TELEGRAM_CHAT_ID")
     if tg_token and tg_chat_id:
-        url = f"https://api.telegram.org/bot{tg_token}/sendMessage"
-        resp = requests.post(url, json={"chat_id": tg_chat_id, "text": tg_msg}, timeout=15)
-        print(f"텔레그램 발송 상태: {resp.status_code}")
+        send_telegram_with_retry(tg_token, tg_chat_id, tg_msg)
 
     # 2. 이메일(Gmail) 발송
     email_addr = os.environ.get("EMAIL_ADDRESS")
@@ -84,10 +128,7 @@ def send_notifications(strategy_name: str, csv_path: str):
         part.add_header("Content-Disposition", f"attachment; filename={os.path.basename(csv_path)}")
         msg.attach(part)
 
-        with smtplib.SMTP_SSL("smtp.gmail.com", 465) as server:
-            server.login(email_addr, email_pass)
-            server.send_message(msg)
-        print("이메일 발송 완료")
+        send_email_with_retry(email_addr, email_pass, msg)
 
 
 if __name__ == "__main__":
