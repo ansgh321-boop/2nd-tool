@@ -1,6 +1,7 @@
 ﻿Ticker,Cap_Tier,MarketCap_B,Pre_Price,Prev_Close,Pre_Gap(%),Pre_Vol,Vol_Source,Pre_vs_50D(%),Ret_3M(%),ADR_20(%),Chart_Fit,Catalyst,MA_Flag,Offering_Flag,News_Headline
-JBL,대형,24.4,285.65,237.82,20.11,0,미집계(일봉통과),0.0,-20.1,4.16,⭐이상적(소외/횡보),EPS서프 +22.4% · 매출+29% | 어닝서프,False,False,"Jabil Set to Report Q1 Earnings: Buy, Sell or Hold the Stock? - Yahoo Finance"
-FLEX,대형,27.6,81.61,74.65,9.32,0,미집계(일봉통과),0.0,-30.8,6.85,⭐이상적(소외/횡보),EPS서프 +11.5% · 매출+25% | FDA/임상,False,False,Flex Stock Down 34%: What Would Its CEO Say? - Trefis
-XENE,중소,4.2,53.11,42.35,25.41,0,미집계(일봉통과),0.0,-25.4,3.54,⭐이상적(소외/횡보),EPS서프 +3.4% | FDA/임상 / 어닝서프,False,False,Xenon Pharmaceuticals (XENE) Down 2.6% Since Last Earnings Report: Can It Rebound? - Yahoo...
-ALKS,중소,9.0,61.5,53.39,15.19,0,미집계(일봉통과),0.0,15.9,4.08,⭐이상적(소외/횡보),EPS서프 +130.9% · 매출+22% | 어닝서프,False,False,Earnings Calendar for: - Yahoo Finance
-WOR,중소,2.7,62.52,54.33,15.07,0,미집계(일봉통과),0.0,-7.4,3.32,⭐이상적(소외/횡보),EPS서프 +26.8% · 매출+16% | 어닝서프,False,False,Worthington Enterprises (WOR) Surpasses Q2 Earnings and Revenue Estimates - Nasdaq
+JBL,대형,29.5,285.65,237.82,20.11,0,미집계(일봉통과),0.0,-20.1,4.16,⭐이상적(소외/횡보),EPS서프 +22.4% | 어닝서프,False,False,Jabil (JBL) Stock Still Looks Undervalued On Its 282% Run - Yahoo Finance
+ALKS,대형,11.4,61.05,53.39,14.35,0,미집계(일봉통과),0.0,15.9,4.08,⭐이상적(소외/횡보),EPS서프 +130.9% | 어닝서프,False,False,"Healthcare Stocks Advance On Clinical Updates: ALKS +24%, XENE +21%, ARAY +20% - Nasdaq"
+FLEX,대형,30.1,81.61,74.65,9.32,0,미집계(일봉통과),0.0,-30.8,6.85,⭐이상적(소외/횡보),EPS서프 +11.5% | FDA/임상 / 어닝서프,False,False,Flex Stock Down 34%: What Would Its CEO Say? - Trefis
+XENE,중소,5.2,53.11,42.35,25.41,0,미집계(일봉통과),0.0,-25.4,3.54,⭐이상적(소외/횡보),EPS서프 +3.4% | FDA/임상,False,False,Xenon Pharmaceuticals: Clinical Uncertainty And Asymmetric Upside - Seeking Alpha
+WOR,중소,3.2,62.52,54.33,15.07,0,미집계(일봉통과),0.0,-7.4,3.32,⭐이상적(소외/횡보),EPS서프 +26.8% | 어닝서프,False,False,Worthington Enterprises (WOR) Surpasses Q2 Earnings and Revenue Estimates - Nasdaq
+EXK,중소,2.3,7.7,6.7,14.93,0,미집계(일봉통과),0.0,-29.7,5.85,⭐이상적(소외/횡보),EPS서프 +75.2% | 뉴스직접확인,False,False,-
