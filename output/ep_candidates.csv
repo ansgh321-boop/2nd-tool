@@ -1,5 +1,3 @@
 ﻿Ticker,Cap_Tier,MarketCap_B,Pre_Price,Prev_Close,Pre_Gap(%),Pre_Vol,Vol_Source,Pre_vs_50D(%),Ret_3M(%),ADR_20(%),Chart_Fit,Catalyst,MA_Flag,Offering_Flag,News_Headline
-MRNA,대형,89.3,287.24,220.76,30.12,0,미집계(일봉통과),0.0,39.7,6.97,✅양호(추세초입),EPS서프 +130.3% · 매출+29% | 대형수주/계약,False,False,"Pharmalittle: We're reading about a nearing AstraZeneca deal, U.K. rules on mRNA cancer th..."
-TEM,대형,11.5,64.69,58.39,10.79,0,미집계(일봉통과),0.0,-27.4,7.22,⭐이상적(소외/횡보),EPS서프 +191.5% · 매출+23% | 대형수주/계약,False,False,What Are Tempus AI Stock Bulls Missing? - Yahoo Finance
-ICHR,중소,1.1,32.6,29.49,10.55,0,미집계(일봉통과),0.0,-44.3,8.12,⭐이상적(소외/횡보),EPS서프 +38.8% · 매출+37% | 어닝서프,False,False,"Ichor Holdings: Higher Margins, Stronger Earnings, And A Bigger 2027 Opportunity - Seeking..."
-FCEL,중소,0.6,8.87,8.03,10.41,0,미집계(일봉통과),0.0,-54.7,10.34,⭐이상적(소외/횡보),EPS서프 -62.2% · 매출-29% | 어닝서프,False,False,FCEL Stock Gains Retail Attention Ahead Of Q4 Earnings – Is The AI Power Bet Driving The B...
+MRNA,대형,89.3,273.88,220.76,24.06,0,미집계(일봉통과),0.0,39.7,6.97,✅양호(추세초입),EPS서프 +130.3% · 매출+29% | 대형수주/계약,False,False,"Pharmalittle: We're reading about a nearing AstraZeneca deal, U.K. rules on mRNA cancer th..."
+TEM,대형,11.5,64.0,58.39,9.61,0,미집계(일봉통과),0.0,-27.4,7.22,⭐이상적(소외/횡보),EPS서프 +191.5% · 매출+23% | 대형수주/계약,False,False,What Are Tempus AI Stock Bulls Missing? - Yahoo Finance
