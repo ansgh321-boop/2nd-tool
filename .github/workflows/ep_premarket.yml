@@ -2,10 +2,10 @@ name: Qullamaggie Pre-Market EP Scanner
 
 on:
   schedule:
-    # 월~금 개장 15분 전 자동 실행 (서머타임 22:15 KST / 동절기 23:15 KST)
-    # 파이썬 코드 내부의 DST 가드가 실제 09:15 ET 슬롯 1회만 실행되도록 자동 판별
-    - cron: '15 13 * * 1-5'
-    - cron: '15 14 * * 1-5'
+    # 월~금 개장 22분 전 비혼잡 시각 실행 (서머타임 22:08 KST / 동절기 23:08 KST)
+    # 파이썬 코드 내부 DST 가드(08:50~09:55 ET)가 실제 09:08 ET 슬롯 1회만 자동 실행
+    - cron: '08 13 * * 1-5'
+    - cron: '08 14 * * 1-5'
   workflow_dispatch:
 
 permissions:
@@ -23,17 +23,26 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Install dependencies
+      - name: Cache Python virtualenv
+        id: cache-venv
+        uses: actions/cache@v4
+        with:
+          path: ~/.ep-venv
+          # 추후 yfinance 등 패키지 버전 갱신이 필요하면 v1 -> v2로 변경
+          key: ep-venv-py311-v1
+
+      - name: Install dependencies (cache miss only)
+        if: steps.cache-venv.outputs.cache-hit != 'true'
         run: |
-          pip install --upgrade pip
-          pip install yfinance pandas numpy requests lxml tabulate
+          python -m venv "$HOME/.ep-venv"
+          "$HOME/.ep-venv/bin/pip" install --no-cache-dir yfinance pandas numpy requests lxml
 
       - name: Run Pre-Market EP Scanner
         env:
           EMAIL_ADDRESS: ${{ secrets.EMAIL_ADDRESS }}
           EMAIL_PASSWORD: ${{ secrets.EMAIL_PASSWORD }}
           GITHUB_EVENT_NAME: ${{ github.event_name }}
-        run: python ep_premarket_screener.py
+        run: "$HOME/.ep-venv/bin/python" ep_premarket_screener.py
 
       - name: Commit and push EP CSV
         run: |
