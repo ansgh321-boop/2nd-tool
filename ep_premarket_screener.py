@@ -27,7 +27,7 @@ LARGE_CAP_THRESHOLD = 10_000_000_000    # 대형주 기준: 시가총액 $100억
 LARGE_MIN_PRE_GAP_PCT = 8.0             # [대형] 프리마켓 갭 상승률 기준 (+8% 이상)
 SMALL_MIN_PRE_GAP_PCT = 10.0            # [중소] 프리마켓 갭 상승률 기준 (+10% 이상)
 FIRST_PASS_GAP_PCT = 7.5                # 1차 포착 여유 기준 (+7.5%↑ -> 실시간 재검증)
-MIN_PRICE = 3.0                         # 최소 주가 ($3 이상)
+MIN_PRICE = 2.0                         # 최소 주가 ($2 이상)
 
 # 유동성·거래량 기준 (거래량 0 버그 방어 + 고가주 수량 왜곡 해소)
 STRONG_PRE_DOLLAR_VOL = 2_000_000
