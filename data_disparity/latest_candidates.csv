@@ -1,6 +1,6 @@
 ﻿Date,Universe,Ticker,Name,Sector,Priority,Status,Env_Reentry,Both_Break_Now,MACD_Shrinking,Candle_OK,Close(1차_50%),2차매수(-5%_25%),3차매수(-10%_25%),전량손절(총시드-10%),1차익절(20일선/+2%↑),5일선(잔여추세),BB_Lower,Env_Lower,Env_Pct(%),Change(%),Disp20,Disp20_Limit,MACD_Hist
-2026-12-17,S&P 500,UBER,Uber,Industrials,★S&P핵심TOP10,매수 후보 (BB+엔벨 재진입+MACD+캔들),True,False,True,True,58.93,55.98,53.04,50.95,63.12,59.09,57.45,56.81,10,1.08,93.36,90.0,-0.525
-2026-12-17,러셀/중소형 TOP500,THO,Thor Industries,Consumer Discretionary,일반,매수 후보 (BB+엔벨 재진입+MACD+캔들),True,False,True,True,61.51,58.43,55.36,53.18,71.61,62.79,59.58,60.87,15,1.25,85.89,85.0,-1.5519
-2026-12-17,S&P 500,OTIS,Otis Worldwide,Industrials,일반,매수 후보 (BB+엔벨 재진입+MACD+캔들),True,False,True,True,68.31,64.89,61.48,59.06,75.15,69.33,67.27,67.63,10,-0.51,90.9,90.0,-1.1854
-2026-12-17,S&P 500,PFG,Principal Financial Group,Financials,일반,매수 후보 (BB+엔벨 재진입+MACD+캔들),True,False,True,True,94.64,89.91,85.18,81.83,103.73,92.81,90.03,93.36,10,2.41,91.24,90.0,-1.5167
-2026-12-17,러셀/중소형 TOP500,MUR,Murphy Oil,Energy,일반,매수 후보 (BB+엔벨 재진입+MACD+캔들),True,False,True,True,27.66,26.28,24.89,23.92,30.91,27.21,26.4,27.2,12,2.75,89.49,88.0,-0.3073
+2026-12-18,러셀/중소형 TOP500,SMG,Scotts Miracle-Gro Company,Materials,일반,매수 후보 (BB+엔벨 재진입+MACD+캔들),True,False,True,True,51.36,48.79,46.22,44.41,57.97,51.85,50.07,51.01,12,0.92,88.6,88.0,-1.0863
+2026-12-18,러셀/중소형 TOP500,ACI,Albertsons,Consumer Staples,일반,매수 후보 (BB+엔벨 재진입+MACD+캔들),True,False,True,True,10.64,10.11,9.58,9.2,11.92,10.69,10.25,10.49,12,4.62,89.28,88.0,-0.2086
+2026-12-18,S&P 500,BMY,Bristol Myers Squibb,Health Care,일반,매수 후보 (BB+엔벨 재진입+MACD+캔들),True,False,True,True,54.98,52.23,49.48,47.54,59.95,54.15,52.66,53.96,10,1.95,91.71,90.0,-0.944
+2026-12-18,러셀/중소형 TOP500,JHX,James Hardie Industries,Materials,일반,매수 후보 (BB+엔벨 재진입+MACD+캔들),True,False,True,True,24.24,23.03,21.82,20.96,26.82,24.48,23.38,23.6,12,0.79,90.37,88.0,-0.4044
+2026-12-18,S&P 500,CARR,Carrier Global,Industrials,일반,매수 후보 (BB+엔벨 재진입+MACD+캔들),True,False,True,True,49.19,46.73,44.27,42.53,52.41,49.43,47.69,47.17,10,0.1,93.85,90.0,-0.4723
