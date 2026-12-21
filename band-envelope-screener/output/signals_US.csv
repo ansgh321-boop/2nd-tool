@@ -1,3 +1,2 @@
 ﻿Date,Market,Ticker,Name,Sector,Stage,Close,Change(%),MA20,BB_Lower,Env_Lower,Env_Pct(%),Disp20_Ref,MACD_Shrinking,Candle_OK,Avg_Value_Eok
-2026-12-18,US,CARR,Carrier Global,Industrials,1순위: 동시이탈 후 재진입+MACD+캔들,49.19,0.1,52.41,47.69,47.17,10,93.85,True,True,4.5
-2026-12-18,US,LEN,Lennar,Consumer Discretionary,관찰: BB+엔벨로프 동시 이탈 진행 중,64.02,-3.13,77.56,65.53,65.93,15,82.54,False,False,4.1
+2026-12-21,US,LEN,Lennar,Consumer Discretionary,관찰: BB+엔벨로프 동시 이탈 진행 중,62.88,-1.78,76.67,63.15,65.17,15,82.01,False,True,4.2
