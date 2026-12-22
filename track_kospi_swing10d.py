@@ -255,48 +255,107 @@ def download_market_data(codes: list[str], period: str = "6mo") -> tuple[pd.Data
 
 
 # ==============================================================================
-# 4. 네이버 금융 외국인·기관 연속 순매수 일수 조회
+# 4. 외국인·기관 연속 순매수 조회 (네이버 모바일 JSON API 우선 3단계 폴백)
 # ==============================================================================
-def fetch_foreign_inst_streak(code: str) -> dict:
-    url = f"https://finance.naver.com/item/frgn.naver?code={code}"
-    headers = {**COMMON_HEADERS, "Referer": "https://finance.naver.com/"}
+def _parse_int_safe(val) -> int | None:
+    if val is None:
+        return None
+    s = str(val).strip().replace(",", "").replace("+", "").replace(" ", "")
+    if not s or s == "-":
+        return None
     try:
-        res = requests.get(url, headers=headers, timeout=10)
-        res.raise_for_status()
-        html = res.content.decode("euc-kr", errors="ignore")
-        soup = BeautifulSoup(html, "html.parser")
-        tables = soup.select("table.type2")
-        if len(tables) < 2:
-            return {"f_streak": 0, "i_streak": 0, "f_5d_sum": 0}
+        return int(float(s))
+    except ValueError:
+        return None
 
-        f_vals, i_vals = [], []
-        for tr in tables[1].select("tr"):
-            tds = [td.get_text(strip=True).replace(",", "") for td in tr.select("td")]
-            if len(tds) >= 7 and re.match(r"^\d{4}\.\d{2}\.\d{2}$", tds[0]):
-                try:
-                    i_vals.append(int(tds[5]))
-                    f_vals.append(int(tds[6]))
-                except ValueError:
-                    continue
-            if len(f_vals) >= 10:
-                break
 
-        def calc_streak(vals: list[int]) -> int:
-            cnt = 0
-            for v in vals:
-                if v > 0:
-                    cnt += 1
-                else:
-                    break
-            return cnt
+def _calc_streak(vals: list[int]) -> int:
+    cnt = 0
+    for v in vals:
+        if v > 0:
+            cnt += 1
+        else:
+            break
+    return cnt
 
-        return {
-            "f_streak": calc_streak(f_vals),
-            "i_streak": calc_streak(i_vals),
-            "f_5d_sum": sum(f_vals[:5]),
-        }
+
+def fetch_foreign_inst_streak(code: str) -> dict:
+    f_vals, i_vals = [], []
+    m_headers = {
+        **COMMON_HEADERS,
+        "Referer": f"https://m.stock.naver.com/domestic/stock/{code}/total",
+        "Accept": "application/json, text/plain, */*",
+    }
+
+    # 1차: 네이버 모바일 JSON API (/trend)
+    try:
+        url = f"https://m.stock.naver.com/api/stock/{code}/trend?pageSize=20&page=1"
+        res = requests.get(url, headers=m_headers, timeout=10)
+        if res.status_code == 200:
+            data = res.json()
+            items = data if isinstance(data, list) else (data.get("dealTrendInfos") or data.get("datas") or [])
+            for row in items:
+                fv = _parse_int_safe(
+                    row.get("foreignerPureBuyQuant")
+                    if "foreignerPureBuyQuant" in row
+                    else row.get("foreignPureBuyQuant")
+                )
+                iv = _parse_int_safe(row.get("organPureBuyQuant"))
+                if fv is not None and iv is not None:
+                    f_vals.append(fv)
+                    i_vals.append(iv)
     except Exception:
-        return {"f_streak": 0, "i_streak": 0, "f_5d_sum": 0}
+        pass
+
+    # 2차 폴백: 네이버 모바일 JSON API (/integration -> dealTrendInfos)
+    if not f_vals:
+        try:
+            url = f"https://m.stock.naver.com/api/stock/{code}/integration"
+            res = requests.get(url, headers=m_headers, timeout=10)
+            if res.status_code == 200:
+                items = res.json().get("dealTrendInfos") or []
+                for row in items:
+                    fv = _parse_int_safe(
+                        row.get("foreignerPureBuyQuant")
+                        if "foreignerPureBuyQuant" in row
+                        else row.get("foreignPureBuyQuant")
+                    )
+                    iv = _parse_int_safe(row.get("organPureBuyQuant"))
+                    if fv is not None and iv is not None:
+                        f_vals.append(fv)
+                        i_vals.append(iv)
+        except Exception:
+            pass
+
+    # 3차 폴백: 네이버 금융 PC 웹 (전체 table.type2 중 날짜 행 자동 탐색)
+    if not f_vals:
+        try:
+            url = f"https://finance.naver.com/item/frgn.naver?code={code}"
+            res = requests.get(url, headers={**COMMON_HEADERS, "Referer": "https://finance.naver.com/"}, timeout=10)
+            html = res.content.decode("euc-kr", errors="ignore")
+            soup = BeautifulSoup(html, "html.parser")
+            for tbl in soup.select("table.type2"):
+                tmp_f, tmp_i = [], []
+                for tr in tbl.select("tr"):
+                    tds = [td.get_text(strip=True) for td in tr.select("td")]
+                    if len(tds) >= 7 and re.match(r"^\d{4}\.\d{2}\.\d{2}$", tds[0]):
+                        iv = _parse_int_safe(tds[5])
+                        fv = _parse_int_safe(tds[6])
+                        if fv is not None and iv is not None:
+                            tmp_i.append(iv)
+                            tmp_f.append(fv)
+                if tmp_f:
+                    f_vals, i_vals = tmp_f, tmp_i
+                    break
+        except Exception:
+            pass
+
+    return {
+        "f_streak": _calc_streak(f_vals),
+        "i_streak": _calc_streak(i_vals),
+        "f_5d_sum": sum(f_vals[:5]),
+        "ok": len(f_vals) > 0,
+    }
 
 
 # ==============================================================================
@@ -322,7 +381,6 @@ def evaluate_swing10d(code: str, name: str, df: pd.DataFrame, kospi_close: pd.Se
     df["Vol_Ratio"] = df["Volume"] / df["Volume"].rolling(20).mean()
     df["Ret1D"] = df["Close"].pct_change() * 100.0
 
-    # ATR(20) %
     prev_c = df["Close"].shift(1)
     tr = pd.concat([
         df["High"] - df["Low"],
@@ -331,13 +389,11 @@ def evaluate_swing10d(code: str, name: str, df: pd.DataFrame, kospi_close: pd.Se
     ], axis=1).max(axis=1)
     df["ATR20_Pct"] = (tr.rolling(20).mean() / df["Close"]) * 100.0
 
-    # MACD 히스토그램
     ema12 = df["Close"].ewm(span=12, adjust=False).mean()
     ema26 = df["Close"].ewm(span=26, adjust=False).mean()
     macd = ema12 - ema26
     df["MACD_Hist"] = macd - macd.ewm(span=9, adjust=False).mean()
 
-    # 코스피 대비 상대강도 (RS10, RS20 %p)
     k_aligned = kospi_close.reindex(df.index).ffill()
     df["RS10"] = (df["Close"].pct_change(10) - k_aligned.pct_change(10)) * 100.0
     df["RS20"] = (df["Close"].pct_change(20) - k_aligned.pct_change(20)) * 100.0
@@ -347,7 +403,6 @@ def evaluate_swing10d(code: str, name: str, df: pd.DataFrame, kospi_close: pd.Se
     if pd.isna(cur["MA20"]) or pd.isna(cur["ATR20_Pct"]) or pd.isna(cur["RS20"]) or cur["Close"] <= 0:
         return None
 
-    # 유동성·탄력 기본 관문
     if float(cur["Avg20_Amt_Eok"]) < MIN_AVG_AMT_EOK or float(cur["ATR20_Pct"]) < MIN_ATR_PCT:
         return None
 
@@ -364,7 +419,6 @@ def evaluate_swing10d(code: str, name: str, df: pd.DataFrame, kospi_close: pd.Se
     ma20_rising = float(cur["MA20"]) > float(df["MA20"].iloc[-6])
     macd_shrinking = (float(cur["MACD_Hist"]) < 0) and (float(cur["MACD_Hist"]) > float(prev["MACD_Hist"]))
 
-    # 트랙 A: 주도 섹터 추세 돌파·눌림
     is_track_a = (
         (close_p > float(cur["MA20"]))
         and ma20_rising
@@ -374,15 +428,11 @@ def evaluate_swing10d(code: str, name: str, df: pd.DataFrame, kospi_close: pd.Se
         and (float(cur["Vol_Ratio"]) >= 1.2)
         and stop_candle
     )
-
-    # 트랙 B: 과매도 이격도 반전
     is_track_b = (
         (float(cur["Disp20"]) <= 93.0)
         and macd_shrinking
         and stop_candle
     )
-
-    # 관찰군: 강세 상대강도 (RS20 >= 5.0%p & 20일선 상단)
     is_strong_rs = (float(cur["RS20"]) >= 5.0) and (close_p > float(cur["MA20"])) and not_shooting
 
     track = None
@@ -421,13 +471,14 @@ def format_report_text(
     kospi_close: float,
     kospi_chg: float,
     scanned_cnt: int,
+    flow_ok_cnt: int,
     core_df: pd.DataFrame,
     all_df: pd.DataFrame,
 ) -> str:
     lines = [
         f"=== [코스피 10거래일(+10%/-5%) 스윙 종합 스캔] {TODAY_STR} ({TIME_STR}) ===",
         f"코스피 지수: {kospi_close:,.2f} ({kospi_chg:+.2f}%) | 스캔 대상: 시총 상위 보통주 {scanned_cnt}개",
-        f"기준: 거래대금 100억↑ · ATR(20) {MIN_ATR_PCT}%↑ · 외국인 {FOREIGN_CONSEC_DAYS}일 연속 순매수 + RS/이격 2트랙",
+        f"수급 API 수집 성공: {flow_ok_cnt}/{len(all_df)}개 | 기준: 거래대금 100억↑ · ATR {MIN_ATR_PCT}%↑ · 외인 {FOREIGN_CONSEC_DAYS}일↑",
         f"요약: [핵심 교집합(외인 {FOREIGN_CONSEC_DAYS}일↑)] {len(core_df)}건 | [1차 기술적 후보 전체] {len(all_df)}건",
         "",
     ]
@@ -463,7 +514,6 @@ def format_report_text(
 
     lines.append("")
     lines.append("* 전체 후보 및 수급 상세는 첨부 CSV(kospi_swing10d_candidates.csv)에서 확인하세요.")
-    lines.append("* 실전 팁: 장중 14:30 스캔 기준이므로 15:20 동시호가 전 윗꼬리 과다 발생 여부와 최근 공시를 확인 후 진입하세요.")
     return "\n".join(lines)
 
 
@@ -487,9 +537,7 @@ def send_email(subject: str, body_text: str, csv_path: str | None = None) -> Non
     ) or email_addr
 
     if not email_addr or not email_pass:
-        raise RuntimeError(
-            "이메일 발송 시크릿이 비어 있습니다. GitHub Secrets 설정을 확인하세요."
-        )
+        raise RuntimeError("이메일 발송 시크릿이 비어 있습니다. GitHub Secrets 설정을 확인하세요.")
 
     msg = MIMEMultipart()
     msg["From"] = email_addr
@@ -529,21 +577,23 @@ def main() -> None:
         if res is not None:
             raw_candidates.append(res)
 
-    print(f"[INFO] 1차 기술적 필터 통과: {len(raw_candidates)}개 -> 네이버 외국인 연속매수 조회 시작")
+    print(f"[INFO] 1차 기술적 필터 통과: {len(raw_candidates)}개 -> 네이버 모바일 API 수급 조회 시작")
 
     enriched = []
+    flow_ok_cnt = 0
     for item in raw_candidates:
         streak = fetch_foreign_inst_streak(item["Code"])
+        if streak["ok"]:
+            flow_ok_cnt += 1
         f_s = streak["f_streak"]
         i_s = streak["i_streak"]
 
-        # 종합 스코어 (100점 만점)
         score = 0.0
         if item["Track"].startswith("Track"):
             score += 35.0
-        score += min(max(item["RS20"], 0.0), 20.0) * 1.5     # 상대강도 최대 30점
-        score += min(f_s, 5) * 6.0                           # 외국인 연속매수 최대 30점
-        score += 5.0 if i_s >= 2 else 0.0                    # 기관 동반 매수 가점 5점
+        score += min(max(item["RS20"], 0.0), 20.0) * 1.5
+        score += min(f_s, 5) * 6.0
+        score += 5.0 if i_s >= 2 else 0.0
 
         item["F_Streak"] = f_s
         item["I_Streak"] = i_s
@@ -551,6 +601,8 @@ def main() -> None:
         item["Score"] = round(score, 1)
         enriched.append(item)
         time.sleep(0.08)
+
+    print(f"[INFO] 수급 API 수집 성공: {flow_ok_cnt}/{len(enriched)}개")
 
     cols = [
         "Date", "Track", "Code", "Name", "Score", "F_Streak", "I_Streak", "F_5D_Vol",
@@ -575,7 +627,7 @@ def main() -> None:
         f"[코스피 10일스윙] {TODAY_STR} | "
         f"외인{FOREIGN_CONSEC_DAYS}일↑:{len(core_df)}건 · 전체:{len(all_df)}건"
     )
-    body_text = format_report_text(kospi_close, kospi_chg, len(ohlcv_map), core_df, all_df)
+    body_text = format_report_text(kospi_close, kospi_chg, len(ohlcv_map), flow_ok_cnt, core_df, all_df)
     print(body_text)
 
     send_email(subject, body_text, csv_path if not all_df.empty else None)
