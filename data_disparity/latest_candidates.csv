@@ -1,2 +1,2 @@
 ﻿Date,Universe,Ticker,Name,Sector,Priority,Status,Env_Reentry,Both_Break_Now,MACD_Shrinking,Candle_OK,Close(1차_50%),2차매수(-5%_25%),3차매수(-10%_25%),전량손절(총시드-10%),1차익절(20일선/+2%↑),5일선(잔여추세),BB_Lower,Env_Lower,Env_Pct(%),Change(%),Disp20,Disp20_Limit,MACD_Hist
-2026-12-23,러셀/중소형 TOP500,KBH,KB Home,Consumer Discretionary,일반,매수 후보 (BB+엔벨 재진입+MACD+캔들),True,False,True,True,39.59,37.61,35.63,34.23,44.56,39.49,37.0,37.87,15,5.01,88.86,85.0,-0.6762
+2026-12-24,러셀/중소형 TOP500,ELF,e.l.f. Beauty,Consumer Staples,일반,관찰 (BB+엔벨 동시 이탈 · 재진입 대기),False,False,False,False,96.14,91.33,86.53,83.12,112.85,100.52,94.94,99.3,12,-1.15,85.2,88.0,-2.4862
