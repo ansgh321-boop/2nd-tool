@@ -1,21 +1,21 @@
 ﻿Date,Universe,Ticker,Name,Sector,Priority,Status,Env_Reentry,Both_Break_Now,MACD_Shrinking,Candle_OK,Close(1차_50%),2차매수(-5%_25%),3차매수(-10%_25%),전량손절(총시드-10%),1차익절(20일선/+2%↑),5일선(잔여추세),BB_Lower,Env_Lower,Env_Pct(%),Change(%),Disp20,Disp20_Limit,MACD_Hist
-2026-12-28,S&P 500,EL,Estée Lauder Companies (The),Consumer Staples,★S&P핵심TOP10,밴드 내 추세 (미이탈),False,False,False,False,102.3,97.19,92.07,88.45,109.42,103.83,99.53,98.48,10,-1.7,93.49,90.0,-0.9153
-2026-12-28,S&P 500,MRNA,Moderna,Health Care,★S&P핵심TOP10,밴드 내 추세 (미이탈),False,False,False,False,234.82,223.08,211.34,203.03,242.79,246.55,220.93,218.51,10,-6.39,96.72,90.0,-0.1949
-2026-12-28,S&P 500,INCY,Incyte,Health Care,★S&P핵심TOP10,밴드 내 추세 (미이탈),False,False,False,True,114.06,108.36,102.65,98.62,117.39,114.72,112.7,105.65,10,-0.77,97.16,90.0,-0.4715
-2026-12-28,러셀/중소형 TOP500,RRC,Range Resources,Energy,★중소형TOP10,밴드 내 추세 (미이탈),False,False,False,False,46.18,43.87,41.56,39.93,48.18,46.92,43.83,42.4,12,-3.63,95.84,88.0,-0.1158
-2026-12-28,러셀/중소형 TOP500,GME,GameStop,Consumer Discretionary,★중소형TOP10,밴드 내 추세 (미이탈),False,False,True,False,21.5,20.43,19.35,18.59,23.01,21.2,18.49,19.56,15,-3.24,93.42,85.0,-0.0765
-2026-12-28,S&P 500,UBER,Uber,Industrials,★S&P핵심TOP10,밴드 내 추세 (미이탈),False,False,False,True,60.86,57.82,54.77,52.62,62.08,61.02,56.75,55.64,10,-1.31,98.44,90.0,0.2974
-2026-12-28,러셀/중소형 TOP500,CG,Carlyle Group (The),Financials,★중소형TOP10,밴드 내 추세 (미이탈),False,False,True,True,37.15,35.29,33.44,32.12,38.13,37.05,34.4,33.56,12,0.11,97.42,88.0,-0.0286
-2026-12-28,S&P 500,FANG,Diamondback Energy,Energy,★S&P핵심TOP10,밴드 내 추세 (미이탈),False,False,False,False,175.01,166.26,157.51,151.31,178.51,173.26,160.37,157.92,10,0.03,99.74,90.0,0.7769
-2026-12-28,S&P 500,VRT,Vertiv,Industrials,★S&P핵심TOP10,밴드 내 추세 (미이탈),False,False,False,False,187.58,178.2,168.82,162.18,191.33,187.38,164.01,166.99,10,1.09,101.1,90.0,1.8964
-2026-12-28,S&P 500,OXY,Occidental Petroleum,Energy,★S&P핵심TOP10,밴드 내 추세 (미이탈),False,False,False,True,53.06,50.41,47.75,45.88,54.12,52.18,47.47,47.07,10,0.99,101.45,90.0,0.4492
-2026-12-28,러셀/중소형 TOP500,RGLD,Royal Gold,Materials,★중소형TOP10,밴드 내 추세 (미이탈),False,False,True,False,258.15,245.24,232.33,223.2,263.31,257.65,247.74,227.27,12,-0.73,99.96,88.0,-0.3667
-2026-12-28,S&P 500,DLTR,Dollar Tree,Consumer Staples,★S&P핵심TOP10,밴드 내 추세 (미이탈),False,False,True,True,153.58,145.9,138.22,132.79,156.65,148.29,141.93,132.85,10,4.26,104.04,90.0,-0.1802
-2026-12-28,S&P 500,NRG,NRG Energy,Utilities,★S&P핵심TOP10,밴드 내 추세 (미이탈),False,False,False,False,107.72,102.33,96.95,93.14,109.87,108.57,94.01,92.46,10,-1.58,104.86,90.0,0.7409
-2026-12-28,S&P 500,TSLA,"Tesla, Inc.",Consumer Discretionary,★S&P핵심TOP10,밴드 내 추세 (미이탈),False,False,False,True,385.83,366.54,347.25,333.59,393.55,391.41,334.68,327.07,15,-1.95,100.27,85.0,2.1706
-2026-12-28,러셀/중소형 TOP500,ARLO,Arlo Technologies,Information Technology,★중소형TOP10,밴드 내 추세 (미이탈),False,False,False,True,14.64,13.91,13.18,12.66,14.93,14.78,13.09,12.04,15,0.48,103.39,85.0,0.0295
-2026-12-28,러셀/중소형 TOP500,ADMA,"ADMA Biologics, Inc.",Health Care,★중소형TOP10,밴드 내 추세 (미이탈),False,False,False,False,13.45,12.78,12.1,11.63,13.72,13.29,12.26,11.05,15,-0.66,103.45,85.0,0.0324
-2026-12-28,러셀/중소형 TOP500,AESI,"Atlas Energy Solutions, Inc.",Energy,★중소형TOP10,밴드 내 추세 (미이탈),False,False,False,True,6.19,5.88,5.57,5.35,6.31,6.02,4.9,5.07,12,1.81,107.41,88.0,0.1703
-2026-12-28,러셀/중소형 TOP500,CALX,Calix,Information Technology,★중소형TOP10,밴드 내 추세 (미이탈),False,False,False,False,36.43,34.61,32.79,31.5,37.16,36.78,29.36,28.75,15,-3.57,107.71,85.0,0.6384
-2026-12-28,러셀/중소형 TOP500,THC,Tenet Health,Health Care,★중소형TOP10,밴드 내 추세 (미이탈),False,False,False,False,310.89,295.35,279.8,268.8,317.11,309.22,261.16,245.25,15,0.06,107.75,85.0,2.9012
-2026-12-28,러셀/중소형 TOP500,MP,MP Materials,Materials,★중소형TOP10,밴드 내 추세 (미이탈),False,False,False,True,42.09,39.99,37.88,36.39,42.93,40.08,31.49,33.05,12,1.28,112.07,88.0,0.8721
+2026-12-29,S&P 500,EL,Estée Lauder Companies (The),Consumer Staples,★S&P핵심TOP10,밴드 내 추세 (미이탈),False,False,True,True,102.36,97.24,92.12,88.5,108.79,103.44,98.78,97.91,10,0.06,94.09,90.0,-0.8681
+2026-12-29,S&P 500,UBER,Uber,Industrials,★S&P핵심TOP10,밴드 내 추세 (미이탈),False,False,False,False,58.86,55.92,52.97,50.89,61.48,60.71,56.59,55.33,10,-3.29,95.74,90.0,0.1922
+2026-12-29,러셀/중소형 TOP500,GME,GameStop,Consumer Discretionary,★중소형TOP10,밴드 내 추세 (미이탈),False,False,True,False,21.11,20.05,19.0,18.25,22.79,21.35,18.36,19.37,15,-1.81,92.63,85.0,-0.0452
+2026-12-29,S&P 500,INCY,Incyte,Health Care,★S&P핵심TOP10,밴드 내 추세 (미이탈),False,False,True,True,114.51,108.78,103.06,99.01,117.08,114.37,112.48,105.37,10,0.39,97.8,90.0,-0.4181
+2026-12-29,S&P 500,VRT,Vertiv,Industrials,★S&P핵심TOP10,밴드 내 추세 (미이탈),False,False,False,False,183.45,174.28,165.1,158.61,187.12,185.05,163.8,166.79,10,-2.2,98.99,90.0,1.5473
+2026-12-29,러셀/중소형 TOP500,RRC,Range Resources,Energy,★중소형TOP10,밴드 내 추세 (미이탈),False,False,True,True,46.85,44.51,42.16,40.51,47.98,47.19,43.78,42.22,12,1.45,97.65,88.0,-0.0702
+2026-12-29,러셀/중소형 TOP500,CG,Carlyle Group (The),Financials,★중소형TOP10,밴드 내 추세 (미이탈),False,False,False,True,37.15,35.29,33.44,32.12,37.97,36.93,34.37,33.41,12,0.0,97.84,88.0,0.0107
+2026-12-29,러셀/중소형 TOP500,RGLD,Royal Gold,Materials,★중소형TOP10,밴드 내 추세 (미이탈),False,False,False,False,254.83,242.09,229.35,220.33,259.93,257.35,248.07,227.37,12,-1.29,98.63,88.0,-0.5632
+2026-12-29,S&P 500,FANG,Diamondback Energy,Energy,★S&P핵심TOP10,밴드 내 추세 (미이탈),False,False,False,True,176.65,167.82,158.98,152.73,180.18,174.37,160.43,157.64,10,0.94,100.86,90.0,1.0325
+2026-12-29,S&P 500,OXY,Occidental Petroleum,Energy,★S&P핵심TOP10,밴드 내 추세 (미이탈),False,False,False,True,53.34,50.67,48.01,46.12,54.41,52.65,47.51,47.0,10,0.53,102.13,90.0,0.5228
+2026-12-29,S&P 500,DLTR,Dollar Tree,Consumer Staples,★S&P핵심TOP10,밴드 내 추세 (미이탈),False,False,True,False,151.14,143.58,136.03,130.68,154.16,149.42,141.93,133.03,10,-1.59,102.25,90.0,-0.0862
+2026-12-29,S&P 500,MRNA,Moderna,Health Care,★S&P핵심TOP10,밴드 내 추세 (미이탈),False,False,False,True,251.0,238.45,225.9,217.02,256.02,247.62,221.0,218.83,10,6.89,103.23,90.0,0.2098
+2026-12-29,S&P 500,NRG,NRG Energy,Utilities,★S&P핵심TOP10,밴드 내 추세 (미이탈),False,False,False,True,107.61,102.23,96.85,93.04,109.76,108.28,94.9,92.98,10,-0.1,104.17,90.0,0.5348
+2026-12-29,S&P 500,TSLA,"Tesla, Inc.",Consumer Discretionary,★S&P핵심TOP10,밴드 내 추세 (미이탈),False,False,False,False,384.24,365.03,345.82,332.22,391.92,389.95,334.99,325.82,15,-0.41,100.24,85.0,1.6664
+2026-12-29,러셀/중소형 TOP500,AESI,"Atlas Energy Solutions, Inc.",Energy,★중소형TOP10,밴드 내 추세 (미이탈),False,False,False,False,6.02,5.72,5.42,5.2,6.14,6.01,4.98,5.11,12,-2.75,103.69,88.0,0.1539
+2026-12-29,러셀/중소형 TOP500,ARLO,Arlo Technologies,Information Technology,★중소형TOP10,밴드 내 추세 (미이탈),False,False,False,True,14.67,13.94,13.2,12.68,14.96,14.68,13.27,12.1,15,0.2,103.03,85.0,0.0116
+2026-12-29,러셀/중소형 TOP500,ADMA,"ADMA Biologics, Inc.",Health Care,★중소형TOP10,밴드 내 추세 (미이탈),False,False,False,True,13.54,12.86,12.19,11.71,13.81,13.41,12.28,11.05,15,0.67,104.19,85.0,0.0438
+2026-12-29,러셀/중소형 TOP500,THC,Tenet Health,Health Care,★중소형TOP10,밴드 내 추세 (미이탈),False,False,False,True,308.05,292.65,277.24,266.34,314.21,310.02,261.41,246.38,15,-0.91,106.28,85.0,2.3652
+2026-12-29,러셀/중소형 TOP500,CALX,Calix,Information Technology,★중소형TOP10,밴드 내 추세 (미이탈),False,False,False,True,36.81,34.97,33.13,31.83,37.55,36.93,29.33,28.88,15,1.04,108.33,85.0,0.5913
+2026-12-29,러셀/중소형 TOP500,MP,MP Materials,Materials,★중소형TOP10,밴드 내 추세 (미이탈),False,False,False,True,42.77,40.63,38.49,36.98,43.63,41.47,31.37,33.3,12,1.62,113.03,88.0,0.9576
